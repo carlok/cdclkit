@@ -45,74 +45,109 @@ __all__ = ["Model", "BoolVar", "IntVar", "Solution"]
 
 def _no_truth_value(self):
     raise TypeError(
-        f"{self!r} has no truth value until the model is solved. `a and b` and "
-        f"`not a` are evaluated by Python and never reach the model: write "
-        f"`a & b`, `a | b` and `~a`.")
+        f"{self!r} has no truth value until the model is solved. `a and b`, `not a` "
+        f"and `x == y == z` are evaluated by Python and never reach the model: write "
+        f"`a & b`, `a | b`, `~a` and `(x == y) & (y == z)`.")
 
 
-class _Comparison(tuple):
-    """`a == b` on booleans: an expression tree that refuses to be a truth value.
+def _not_a_number(self, other):
+    raise TypeError(
+        f"{self!r} is a constraint, not a number: to count constraints use "
+        f"Model.at_most_k, exactly_k or sum_leq, and for implication `a >> b`.")
 
-    A plain tuple is always truthy, so `a in [b]` would answer True and carry on.
+
+class _Constraint:
+    """The operators of everything that can be true or false in a model.
+
+    `& | ^ >> ~ == !=` and `iff` build expression trees. Whatever Python would
+    answer by itself is refused, because that answer never reaches the model:
+    `a and b` is plain `b`, and `add(a == b)` was `add(False)` while `==` was
+    Python's identity test. `a == 1` is refused too, as it could mean the literal
+    1 or the value True. On the left of an operator only a Python bool is taken:
+    `a == 1 & b` is `a == (1 & b)`.
     """
 
     __slots__ = ()
 
-    def __bool__(self):
-        raise TypeError(
-            "a comparison of model variables is a constraint, not a truth value: "
-            "pass it to Model.add()")
+    __bool__ = _no_truth_value
+
+    def __invert__(self):
+        return _tree("not", self)
+
+    def __and__(self, other):
+        return _tree("and", self, other)
+
+    def __rand__(self, other):
+        return _tree("and", other, self) if isinstance(other, bool) else NotImplemented
+
+    def __or__(self, other):
+        return _tree("or", self, other)
+
+    def __ror__(self, other):
+        return _tree("or", other, self) if isinstance(other, bool) else NotImplemented
+
+    def __xor__(self, other):
+        if type(other) is int and other == 1:  # what `neg(a)` comes down to
+            raise TypeError(
+                f"neg() negates a literal, and {self!r} is a constraint: write `~a`, "
+                f"or `neg(a.lit)` to get the literal of a BoolVar.")
+        return _tree("xor", self, other)
+
+    def __rxor__(self, other):
+        return _tree("xor", other, self) if isinstance(other, bool) else NotImplemented
+
+    def __rshift__(self, other):  # implication: a >> b
+        return _tree("imp", self, other)
+
+    def __rrshift__(self, other):
+        return _tree("imp", other, self) if isinstance(other, bool) else NotImplemented
+
+    def iff(self, other):
+        return _tree("iff", self, other)
+
+    def _comparable(self, other):
+        if isinstance(other, (_Constraint, bool)):
+            return other
+        raise TypeError(f"cannot compare {self!r} with {other!r}: use a BoolVar, "
+                        f"another constraint, True or False")
+
+    def __eq__(self, other):  # type: ignore[override]
+        return _tree("iff", self, self._comparable(other))
+
+    def __ne__(self, other):  # type: ignore[override]
+        return _tree("xor", self, self._comparable(other))
 
 
-class BoolVar:
-    """A boolean, with operators that build expression trees for Tseitin.
+class _Tree(_Constraint, tuple):
+    """An expression as the encoder takes it: `(operator, operand, ...)`.
 
-    `==` and `!=` build trees too, as they do on :class:`IntVar`. Without them
-    `a == b` was Python's identity test, and `add(a == b)` was `add(False)`.
-    Anything but a boolean on the other side is refused, because `a == 1` could
-    mean the literal 1 or the value True. Truth testing is refused for the same
-    reason: `a and b` would otherwise be plain `b`.
+    A plain tuple is always truthy, so `p and q` was `q` for any tree `p`. It also
+    adds, repeats and compares as a sequence.
     """
 
-    __slots__ = ("lit", "model", "name")
+    __slots__ = ()
 
-    __bool__ = _no_truth_value
+    __hash__ = tuple.__hash__
+    __lt__ = __le__ = __gt__ = __ge__ = _not_a_number  # type: ignore[assignment]
+    __add__ = __mul__ = __rmul__ = _not_a_number  # type: ignore[assignment]
+
+
+def _tree(op: str, *operands) -> _Tree:
+    return _Tree((op, *map(_as_expr, operands)))
+
+
+class BoolVar(_Constraint):
+    """A boolean of the model: a variable, its negation, or `x == 3` on an IntVar."""
+
+    __slots__ = ("lit", "model", "name")
 
     def __init__(self, model: "Model", lit: int, name: str = "") -> None:
         self.model = model
         self.lit = lit
         self.name = name
 
-    # expression building -- the results are plain tuples the Encoder speaks
     def __invert__(self):
         return BoolVar(self.model, neg(self.lit), f"~{self.name}")
-
-    def __and__(self, other):
-        return ("and", self.lit, _as_expr(other))
-
-    def __or__(self, other):
-        return ("or", self.lit, _as_expr(other))
-
-    def __xor__(self, other):
-        return ("xor", self.lit, _as_expr(other))
-
-    def __rshift__(self, other):  # implication: a >> b
-        return ("imp", self.lit, _as_expr(other))
-
-    def iff(self, other):
-        return ("iff", self.lit, _as_expr(other))
-
-    def _other(self, other):
-        if isinstance(other, (BoolVar, bool)):
-            return _as_expr(other)
-        raise TypeError(f"cannot compare {self!r} with {other!r}: use a BoolVar, "
-                        f"True or False")
-
-    def __eq__(self, other):  # type: ignore[override]
-        return _Comparison(("iff", self.lit, self._other(other)))
-
-    def __ne__(self, other):  # type: ignore[override]
-        return _Comparison(("xor", self.lit, self._other(other)))
 
     def __hash__(self):
         return id(self)
@@ -122,11 +157,16 @@ class BoolVar:
 
 
 def _as_expr(x):
-    """A BoolVar as its literal; anything else is already an expression.
+    """A BoolVar as its literal, also inside a tuple written by hand.
 
-    That includes `True` and `False`, which `Encoder.tseitin` takes as constants.
+    Anything else is already an expression, `True` and `False` included:
+    `Encoder.tseitin` takes them as constants.
     """
-    return x.lit if isinstance(x, BoolVar) else x
+    if isinstance(x, BoolVar):
+        return x.lit
+    if isinstance(x, tuple) and not isinstance(x, _Tree):
+        return tuple(map(_as_expr, x))
+    return x
 
 
 class IntVar:
@@ -135,6 +175,9 @@ class IntVar:
     The domain is a set, whatever iterable it came in: it is sorted, because the
     order ladder is only an order when it ascends, and repeats are dropped, because
     a value needs exactly one literal for `is_` to find.
+
+    `x == 3` and `x != 3` are BoolVars. Against another IntVar, `==` and `!=` build
+    an expression tree.
     """
 
     __slots__ = ("model", "domain", "lits", "name", "ge_lits")
@@ -158,22 +201,22 @@ class IntVar:
 
     def __eq__(self, other):  # type: ignore[override]
         if isinstance(other, IntVar):
-            return ("and", *[
+            return _tree("and", *[
                 ("iff", self.is_(v), other.is_(v)) for v in set(self.domain) | set(other.domain)
             ])
-        return self.is_(other)
+        return BoolVar(self.model, self.is_(other), f"{self.name}=={other}")
 
     def __ne__(self, other):  # type: ignore[override]
         if isinstance(other, IntVar):
-            return ("and", *[
+            return _tree("and", *[
                 ("not", ("and", self.is_(v), other.is_(v)))
                 for v in set(self.domain) & set(other.domain)
             ])
-        return ("not", self.is_(other))
+        return ~(self == other)
 
-    def in_(self, values: Iterable[int]) -> tuple:
+    def in_(self, values: Iterable[int]) -> _Tree:
         vals = set(values)
-        return ("or", *[self.is_(v) for v in self.domain if v in vals])
+        return _tree("or", *[self.is_(v) for v in self.domain if v in vals])
 
     # -- order encoding ----------------------------------------------------
 
@@ -392,11 +435,11 @@ class Model:
             return False
         return proof is None or proof is built_with
 
-    def solve(self, proof=None, assumptions: Sequence[int] = ()) -> Solution | None:
+    def solve(self, proof=None, assumptions: Sequence[int | BoolVar] = ()) -> Solution | None:
         # A rebuild drops the learnt clauses, which is the cost of not having
         # to prove that every path adding a clause also reached this solver.
         s = self.solver if self._is_current(proof) else self.build_solver(proof)
-        return Solution(s.model) if s.solve(assumptions) else None
+        return Solution(s.model) if s.solve([_lit_of(a) for a in assumptions]) else None
 
     def solutions(self, project: Sequence[IntVar | BoolVar] | None = None, limit: int = 0):
         """Iterate over distinct solutions, optionally projected onto variables.

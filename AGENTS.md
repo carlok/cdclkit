@@ -51,13 +51,16 @@ sol = m.solve()                  # Solution or None
 sol.value(x)
 ```
 
-Python evaluates `and`, `or` and `not` before the model sees them, so they raise
-on a model variable. `a == b` is a constraint, the same as on an `IntVar`.
+Combine constraints with `&`, `|`, `^`, `~`, `>>` (implies) and `==`, each
+comparison in its own parentheses. Python evaluates `and`, `or`, `not` and
+`x == y == z` before the model sees them, so they raise on a constraint.
 
 ```python
 m.add(a & b); m.add(a | b); m.add(~a)   # correct
+m.add((x == 3) | (y != 2))              # correct
 m.add(a == b)                           # correct: a constraint, not a test
 m.add(a and b)                          # TypeError: it would mean add(b)
+m.add(x == y == z)                      # TypeError: write (x == y) & (y == z)
 ```
 
 Drop to `Encoder` when you need a constraint it does not offer

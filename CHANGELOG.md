@@ -9,12 +9,23 @@ that covers and what it does not.
 
 ## [0.2.2] — 2026-11-26
 
-Two command-line flags that were accepted and then ignored now take effect, and
-the release workflow can no longer publish half a release. The `[native]` extra
-pins `cdclkit-native` 0.2.2.
+Combining comparisons of an `IntVar` no longer gives wrong answers. Two
+command-line flags that were accepted and then ignored now take effect, and the
+release workflow can no longer publish half a release. The `[native]` extra pins
+`cdclkit-native` 0.2.2.
 
 ### Fixed
 
+- **Combining comparisons of an `IntVar` gave wrong answers, in every release so
+  far.** `x == 2` was an int, the number of its literal, so `(x == 2) & (y == 2)`
+  was Python's `&` of two numbers: a third literal, with nothing to do with either.
+  `|`, `^`, `>>` and `==` between comparisons went wrong the same way, and
+  `x == y == z` kept only `y == z`. The model solved, and nothing said so. A
+  comparison added on its own was always right. `x == 2` and `x != 2` are now
+  `BoolVar`s, and all constraints combine with `& | ^ >> ~ == !=` and `iff`.
+  **Refused now, where before they compiled to something else:** `and`, `or`, `not`
+  and chained comparisons on any constraint; `sum([x == 1, y == 1]) <= 1`, and `<=`
+  between constraints; `neg(a)` on a `BoolVar`, which is written `~a`.
 - **`-j N` ignored the search flags.** `cdclkit solve -j 2 --restart none` ran two
   workers on their own settings, and neither used `--restart none`. `--var-decay`,
   `--ccmin`, `--no-phase-saving`, `--rnd-freq` and `--seed` were dropped the same
