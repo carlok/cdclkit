@@ -7,7 +7,7 @@ that covers and what it does not.
 
 ## [Unreleased]
 
-## [0.2.2] — 2026-11-26
+## [0.2.2] — 2026-12-28
 
 Combining comparisons of an `IntVar` no longer gives wrong answers, and neither
 does a constraint over a variable that an earlier one took for itself. Two
@@ -75,6 +75,12 @@ release workflow can no longer publish half a release. The `[native]` extra pins
 - An `Encoder` refuses `True` and `False` in a list of literals. They are the ints 1
   and 0, and were read as literals of variable 0. In an expression tree they are
   still constants.
+
+### Tests
+
+- The coverage script imported the package before it started tracing, so no `def`,
+  `class` or constant could count as covered. It printed 80% where 92% was true. It
+  now starts first, fails when a test fails, and has a floor of 85% (it was 75%).
 
 ### Release
 

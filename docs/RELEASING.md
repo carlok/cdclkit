@@ -73,7 +73,7 @@ and carried a coverage table from three phases earlier. Check at minimum:
 - the competitor tables in the README
 - the "Known limitations" list in `CHANGELOG.md`
 - anything in `docs/ROADMAP.md` that has since shipped
-- the `~18x` native speedup, and anything else quoting a ratio — regenerate it
+- the `~20x` native speedup, and anything else quoting a ratio — regenerate it
   rather than copying it forward
 
 Any performance figure must be a **geometric mean of per-instance ratios**,
