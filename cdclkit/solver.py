@@ -553,9 +553,14 @@ class Solver:
                 "Build a new one.")
 
     def value(self, lit: int) -> int:
+        if lit < 0:
+            raise ValueError(f"internal literals are non-negative; got {lit} "
+                             "(use from_dimacs for signed input)")
         return self.val[lit]
 
     def var_value(self, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"variables are non-negative; got {v}")
         return self.val[v << 1]
 
     @property

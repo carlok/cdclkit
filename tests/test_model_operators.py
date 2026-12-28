@@ -18,7 +18,7 @@ import unittest
 
 from cdclkit.encodings import optimise
 from cdclkit.model import BoolVar, Model
-from dratify.lits import neg
+from dratify.lits import mk_lit, neg
 
 from tests.util import fuzz_cases, fuzz_seed
 
@@ -227,6 +227,29 @@ class TestWhatPythonWouldAnswerIsRefused(unittest.TestCase):
     def test_a_variable_does_not_equal_a_constraint(self):
         x, y = self.x, self.y
         self._refused(comparison=lambda: x == (y == 1), tree=lambda: x == (y != 1))
+
+
+class TestReadingASolution(unittest.TestCase):
+    """It is a list of values, and Python takes an index from either end."""
+
+    def setUp(self):
+        self.model = Model()
+        self.a, self.b = self.model.bool_vars(2)
+        self.model.add(self.a & ~self.b)
+        self.solution = self.model.solve()
+
+    def test_a_signed_literal_is_refused(self):
+        a, b, s = self.a, self.b, self.solution
+        self.assertEqual([s[a], s[~a], s[b.lit], s[neg(b.lit)]], [True, False, False, True])
+        for signed in (-1, -2, -9):
+            with self.assertRaisesRegex(ValueError, "from_dimacs"):
+                s[signed]
+
+    def test_a_variable_made_later_has_no_value(self):
+        later = [self.model.bool_var("c"), self.model.int_var(range(3), "n"), mk_lit(9)]
+        for var in later:
+            with self.assertRaisesRegex(KeyError, "made later"):
+                self.solution[var]
 
 
 class TestAComparisonIsALiteralToo(unittest.TestCase):

@@ -293,6 +293,12 @@ class Solution:
         self.bits = list(bits)
 
     def _lit(self, l: int) -> bool:
+        if l < 0:
+            raise ValueError(
+                f"internal literals are non-negative; got {l} "
+                "(use from_dimacs for signed input)")
+        if l >> 1 >= len(self.bits):
+            raise KeyError(f"this solution has no variable {l >> 1}: was it made later?")
         return self.bits[l >> 1] != bool(l & 1)
 
     def __getitem__(self, var):

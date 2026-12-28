@@ -76,9 +76,10 @@ release workflow can no longer publish half a release. The `[native]` extra pins
   far.** `CNF.add([-1])` has always raised `ValueError`. The Python `Solver` took
   `add_clause([-1])` and `solve([-1])` to be about its last variable, and dropped
   `[-1, -2]` as a tautology. An `Encoder` gate over -1 and -2 was the constant false.
-  All of them now raise `ValueError`. So does an assumption over a variable the
-  solver does not have, which was an `IndexError` and, from 0.2.0, left the solver
-  refusing to answer.
+  `solution[-1]` and `Solver.value(-1)` were about the last variable. All of them now
+  raise `ValueError`. So does an assumption over a variable the solver does not have,
+  which was an `IndexError` and, from 0.2.0, left the solver refusing to answer. Reading
+  a variable that the solution does not have is a `KeyError`, not an `IndexError`.
 - **`-j N` ignored the search flags.** `cdclkit solve -j 2 --restart none` ran two
   workers on their own settings, and neither used `--restart none`. `--var-decay`,
   `--ccmin`, `--no-phase-saving`, `--rnd-freq` and `--seed` were dropped the same

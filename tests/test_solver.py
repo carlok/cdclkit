@@ -270,6 +270,17 @@ class TestSignedLiterals(unittest.TestCase):
                     s.solve(assumptions)
                 self.assertTrue(s.solve())
 
+    def test_a_signed_literal_has_no_value(self):
+        """`value(-1)` was that of "not" the last variable."""
+        s = Solver(2)
+        s.add_clause([mk_lit(0)])
+        s.add_clause([neg(mk_lit(1))])
+        self.assertEqual([s.value(l) for l in range(4)], [1, 2, 2, 1])
+        self.assertEqual([s.var_value(v) for v in range(2)], [1, 2])
+        for ask in (s.value, s.var_value):
+            with self.assertRaisesRegex(ValueError, "non-negative"):
+                ask(-1)
+
     def test_an_assumption_over_a_variable_that_does_not_exist(self):
         """It ran off the end of an array and left the solver refusing to answer."""
         s = Solver(3)
