@@ -37,6 +37,11 @@ release workflow can no longer publish half a release. The `[native]` extra pins
   `Encoder` or a free function now raises `ValueError` and says to create variables
   first, with `new_var`. A program that does so gets the same clauses as before. A
   clause added straight to the `CNF` or `Solver` is not checked, nor an assumption.
+- **A gate ignored `out` when its inputs alone decide it**, in every release so far.
+  `and_gate([a, ~a], out=x)` returned the constant false and left `x` free, and so did
+  a gate over no inputs, and `ite(c, t, t, out=x)`. Now `x` has the gate's value.
+- **`Model.all_different` over a generator added nothing**, in every release so far.
+  `all_different_permutation` raised `TypeError` there. Both take one now.
 - **`Encoder.and_gate` over a generator was the constant true**, in 0.2.0 and 0.2.1.
   Every method that takes literals now accepts any iterable of them.
 - **A DIMACS literal in place of an internal one was misread, in every release so

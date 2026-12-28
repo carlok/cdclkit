@@ -1114,7 +1114,10 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
             "at_least_k": lambda e, xs: e.at_least_k(xs, 2),
             "exactly_k": lambda e, xs: e.exactly_k(xs, 2),
             "pb_leq": lambda e, xs: e.pb_leq([4, 3, 2, 1], xs, 5),
+            "pb_geq": lambda e, xs: e.pb_geq([4, 3, 2, 1], xs, 5),
+            "assert_pb_leq": lambda e, xs: e.assert_pb_leq([4, 3, 2, 1], xs, 5),
             "assert_pb_geq": lambda e, xs: e.assert_pb_geq([4, 3, 2, 1], xs, 5),
+            "assert_pb_eq": lambda e, xs: e.assert_pb_eq([4, 3, 2, 1], xs, 5),
             "Totalizer": lambda e, xs: Totalizer(e, xs).outputs,
         }
         for name, build in builds.items():
@@ -1194,6 +1197,43 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
             return vs, lambda b: sum(b[v] for v in vs) % 2 == 1
         Encoder(f).assert_expr(("or", ("and", xs[0], xs[1]), neg(xs[-1])))
         return vs, lambda b: (b[vs[0]] and b[vs[1]]) or not b[vs[-1]]
+
+
+class TestAGivenOutput(unittest.TestCase):
+    """`out=` names the literal that a gate's value goes to. When the inputs alone
+    decided that value, the gate returned a constant instead and left `out` free."""
+
+    GATES = {
+        "and": (range(4), Encoder.and_gate, lambda *v: all(v)),
+        "or": (range(4), Encoder.or_gate, lambda *v: any(v)),
+        "xor": ((2,), lambda e, xs, out: e.xor_gate(*xs, out), lambda a, b: a != b),
+        "ite": ((3,), lambda e, xs, out: e.ite(*xs, out), lambda c, t, e: t if c else e),
+    }
+
+    def test_it_is_the_value_of_the_gate(self):
+        def value(l, bits):
+            return bits[l >> 1] != bool(l & 1)
+
+        for name, (arities, gate, meaning) in self.GATES.items():
+            for constants in (False, True):
+                for n in arities:
+                    for places in itertools.product(range(4), repeat=n):
+                        for out in range(6):
+                            f = CNF(3)
+                            enc = Encoder(f)
+                            # x1, ~x1 and either x2, ~x2 or true, false
+                            literals = [0, 1, *((enc.true_lit, enc.false_lit)
+                                                if constants else (2, 3))]
+                            inputs = [literals[i] for i in places]
+                            returned = gate(enc, inputs, out)
+                            rows = list(itertools.product((False, True), repeat=f.nvars))
+                            got = {bits for bits in rows if f.is_satisfied_by(bits)}
+                            right = {bits for bits in rows
+                                     if (not constants or value(enc.true_lit, bits))
+                                     and value(out, bits) == meaning(
+                                         *[value(l, bits) for l in inputs])}
+                            self.assertEqual((returned, got), (out, right),
+                                             f"{name}({inputs}, out={out})")
 
 
 class TestNoInputs(unittest.TestCase):
@@ -1452,6 +1492,51 @@ class TestDomainsAreSets(unittest.TestCase):
         m.all_different([x, y])
         got = sorted((s[x], s[y]) for s in m.solutions(project=[x, y]))
         self.assertEqual(got, [(1, 2), (2, 1)])
+
+
+class TestAModelTakesAnyIterable(unittest.TestCase):
+    """`all_different` read its variables once for their values and once for their
+    literals, so over a generator it added nothing."""
+
+    BUILDS = {
+        "all_different": lambda m, it: m.all_different(it(m.int_vars(3, range(3)))),
+        "permutation": lambda m, it: m.all_different_permutation(it(m.int_vars(3, range(3)))),
+        "add_clause": lambda m, it: m.add_clause(it(m.bool_vars(3))),
+        "at_most_one": lambda m, it: m.at_most_one(it(m.bool_vars(3))),
+        "exactly_one": lambda m, it: m.exactly_one(it(m.bool_vars(3))),
+        "at_most_k": lambda m, it: m.at_most_k(it(m.bool_vars(4)), 2),
+        "at_least_k": lambda m, it: m.at_least_k(it(m.bool_vars(4)), 2),
+        "exactly_k": lambda m, it: m.exactly_k(it(m.bool_vars(4)), 2),
+        "sum_leq": lambda m, it: m.sum_leq([3, 2, 1], it(m.bool_vars(3)), 3),
+        "sum_geq": lambda m, it: m.sum_geq([3, 2, 1], it(m.bool_vars(3)), 3),
+        "parity": lambda m, it: m.parity(it(m.bool_vars(3))),
+        "domain": lambda m, it: m.int_var(it([3, 1, 2])).le(2),
+        "domains": lambda m, it: m.all_different(m.int_vars(2, it([3, 1, 2]))),
+        "in_": lambda m, it: m.add(m.int_var([3, 1, 2]).in_(it([1, 2]))),
+    }
+
+    def test_the_clauses_are_those_of_a_list(self):
+        from cdclkit.model import Model
+
+        for name, build in self.BUILDS.items():
+            with self.subTest(name):
+                once, again = Model(), Model()
+                build(once, iter)
+                build(again, list)
+                self.assertGreater(len(again.cnf.clauses), 0)
+                self.assertEqual(once.cnf.clauses, again.cnf.clauses)
+
+    def test_a_permutation_also_takes_every_value(self):
+        from cdclkit.model import Model
+
+        clauses = {}
+        for name in ("all_different", "permutation"):
+            m = Model()
+            self.BUILDS[name](m, list)
+            clauses[name] = {tuple(sorted(c)) for c in m.cnf.clauses}
+        self.assertLess(clauses["all_different"], clauses["permutation"])
+        self.assertEqual(clauses["permutation"] - clauses["all_different"],
+                         {tuple(2 * (3 * x + v) for x in range(3)) for v in range(3)})
 
 
 class TestOptimiserReportsProgress(unittest.TestCase):

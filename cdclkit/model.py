@@ -365,7 +365,7 @@ class Model:
         """Assert that one of ``lits`` holds, each of them anything `add` takes."""
         self.enc.add([self.enc.tseitin(l) for l in lits])
 
-    def all_different(self, variables: Sequence[IntVar]) -> None:
+    def all_different(self, variables: Iterable[IntVar]) -> None:
         """Pairwise-distinct, encoded value by value.
 
         For each value, at most one variable takes it -- which is exactly an
@@ -374,22 +374,24 @@ class Model:
         is strictly stronger propagation than pairwise ``x != y`` clauses and
         uses fewer clauses once the domain is larger than a handful.
         """
-        values = sorted({v for x in variables for v in x.domain})
+        xs = list(variables)
+        values = sorted({v for x in xs for v in x.domain})
         for val in values:
-            lits = [x._value_lit(val) for x in variables if val in x.domain]
+            lits = [x._value_lit(val) for x in xs if val in x.domain]
             if len(lits) > 1:
                 self.enc.at_most_one(lits)
 
-    def all_different_permutation(self, variables: Sequence[IntVar]) -> None:
+    def all_different_permutation(self, variables: Iterable[IntVar]) -> None:
         """All-different where #variables == #values: adds the exactly-one
         constraint in the other direction too, a redundant constraint that
         cuts search dramatically on Latin-square-shaped problems."""
-        self.all_different(variables)
-        values = sorted({v for x in variables for v in x.domain})
-        if len(values) == len(variables):
+        xs = list(variables)
+        self.all_different(xs)
+        values = sorted({v for x in xs for v in x.domain})
+        if len(values) == len(xs):
             for val in values:
                 self.enc.at_least_one(
-                    [x._value_lit(val) for x in variables if val in x.domain])
+                    [x._value_lit(val) for x in xs if val in x.domain])
 
     def at_most_one(self, items, method: str = "auto") -> None:
         self.enc.at_most_one([_lit_of(i) for i in items],

@@ -261,18 +261,20 @@ class Encoder:
 
     def _and(self, lits: Sequence[int], out: int | None = None) -> int:
         lits = self._simplify_and(lits)
-        if lits is None:
-            return self._constant(False)
-        if not lits:
-            return self._constant(True)
-        if len(lits) == 1 and out is None:
-            return lits[0]
-        key = ("and", tuple(sorted(lits)))
-        if out is None and key in self._cache:
-            return self._cache[key]
         if out is None:
-            out = self._aux()
-            self._cache[key] = out
+            if lits is None:
+                return self._constant(False)
+            if not lits:
+                return self._constant(True)
+            if len(lits) == 1:
+                return lits[0]
+            key = ("and", tuple(sorted(lits)))
+            if key in self._cache:
+                return self._cache[key]
+            out = self._cache[key] = self._aux()
+        elif lits is None:
+            self._add([neg(out)])
+            return out
         for l in lits:  # out -> l
             self._add([neg(out), l])
         self._add([out] + [neg(l) for l in lits])  # AND(lits) -> out
@@ -334,7 +336,11 @@ class Encoder:
 
     def _ite(self, c: int, t: int, e: int, out: int | None = None) -> int:
         if t == e:
-            return t
+            if out is None:
+                return t
+            self._add([neg(out), t])
+            self._add([out, neg(t)])
+            return out
         key = ("ite", c, t, e)
         if out is None and key in self._cache:
             return self._cache[key]
@@ -708,6 +714,7 @@ class Encoder:
         self.assert_pb_leq(weights, lits, sum(weights) - bound)
 
     def assert_pb_eq(self, weights, lits, value: int) -> None:
+        lits = self._inputs(lits)
         self.assert_pb_leq(weights, lits, value)
         self.assert_pb_geq(weights, lits, value)
 
