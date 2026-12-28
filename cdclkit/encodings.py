@@ -174,11 +174,16 @@ class Encoder:
         Even when the constraint then has nothing to say about them, so this comes
         first. The sink grows to cover them, because its next variable is whatever
         it has not seen, which may be one of these: the binary encoding of two
-        undeclared inputs read `x1 -> ~x1`. One that is already taken is refused.
+        undeclared inputs read `x1 -> ~x1`. One that is already taken is refused,
+        and so is a signed literal, before `neg` makes -2 of -1.
         """
         lits = list(lits)
         names, n = self._names, self.sink.nvars
         for l in lits:
+            if l < 0:
+                raise ValueError(
+                    f"internal literals are non-negative; got {l} "
+                    "(use from_dimacs for signed input)")
             v = l >> 1
             if v in names and names[v] == _AUX:
                 raise ValueError(

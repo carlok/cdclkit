@@ -248,6 +248,37 @@ class TestAssumptions(unittest.TestCase):
         self.assertTrue(s.solve(), "the solver must recover after a failed assumption set")
 
 
+class TestSignedLiterals(unittest.TestCase):
+    """DIMACS `-1` where an internal literal belongs. Python counts `val[-1]` from the
+    end, so `add_clause([-1])` was about the last variable, and `[-1, -2]` was a
+    tautology, because `-1 ^ 1` is `-2`. `CNF` and the native solver refused both."""
+
+    def test_in_a_clause(self):
+        for clause in ([-1], [-1, -2], [0, -3], iter([2, -1])):
+            with self.subTest(clause=clause):
+                s = Solver(3)
+                with self.assertRaisesRegex(ValueError, "non-negative"):
+                    s.add_clause(clause)
+                self.assertEqual(s.n_assigns(), 0)
+                self.assertTrue(s.solve())
+
+    def test_in_an_assumption(self):
+        s = Solver(3)
+        for assumptions in ([-1], [0, -1], (-2,)):
+            with self.subTest(assumptions=assumptions):
+                with self.assertRaisesRegex(ValueError, "non-negative"):
+                    s.solve(assumptions)
+                self.assertTrue(s.solve())
+
+    def test_an_assumption_over_a_variable_that_does_not_exist(self):
+        """It ran off the end of an array and left the solver refusing to answer."""
+        s = Solver(3)
+        with self.assertRaisesRegex(ValueError, "3 variables"):
+            s.solve([mk_lit(3)])
+        self.assertFalse(s.broken)
+        self.assertTrue(s.solve([mk_lit(2)]))
+
+
 class TestIncremental(unittest.TestCase):
     def test_adding_clauses_between_solves(self):
         s = Solver(3)

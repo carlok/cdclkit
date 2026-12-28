@@ -1050,6 +1050,14 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
                     use(enc, neg(mk_lit(4)), mk_lit(0))
                 self.assertEqual((f.nvars, f.clauses), before)
 
+    def test_a_signed_literal_is_refused_whoever_asks(self):
+        """`-1 ^ 1` is `-2`, so a gate over DIMACS -1 and -2 was the constant false."""
+        for name, use in self.USERS.items():
+            for sink in (CNF, Solver):
+                with self.subTest(name, sink=sink.__name__):
+                    with self.assertRaisesRegex(ValueError, "non-negative"):
+                        use(Encoder(sink(4)), -1, -2)
+
     def test_a_variable_once_named_is_never_taken(self):
         """Whatever the constraint does with it, even nothing at all."""
         for name, use in self.USERS.items():

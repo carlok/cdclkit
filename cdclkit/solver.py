@@ -566,9 +566,11 @@ class Solver:
 
         seen: set[int] = set()
         out: list[int] = []
-        original = []
         for l in lits:
-            original.append(l)
+            if l < 0:  # `val[l]` would count from the end and find another variable
+                raise ValueError(
+                    f"internal literals are non-negative; got {l} "
+                    "(use add_clause_dimacs for signed input)")
             if l >= len(self.val):
                 self.ensure_vars((l >> 1) + 1)
             if l in seen:
@@ -1397,12 +1399,22 @@ class Solver:
         level, and a level with no variable of its own overran `_lbd_stamp`.
         """
         self._check_whole()
+        assumptions = list(dict.fromkeys(assumptions))
+        for l in assumptions:
+            if l < 0:
+                raise ValueError(
+                    f"internal literals are non-negative; got {l} "
+                    "(use solve_dimacs_assumptions for signed input)")
+            if l >> 1 >= self.nvars:
+                raise ValueError(
+                    f"assumption {l} is over variable {l >> 1}, and this solver has "
+                    f"{self.nvars} variables, numbered from 0")
         t0 = time.perf_counter()
         self._busy = True
         try:
             self.model = []
             self.conflict = []
-            self.assumptions = list(dict.fromkeys(assumptions))
+            self.assumptions = assumptions
             if not self.ok:
                 status = UNSAT
             else:
