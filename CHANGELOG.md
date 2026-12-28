@@ -19,7 +19,8 @@ release workflow can no longer publish half a release. The `[native]` extra pins
 
 - **Combining comparisons of an `IntVar` gave wrong answers, in every release so
   far.** `x == 2` was an int, the number of its literal, so `(x == 2) & (y == 2)`
-  was Python's `&` of two numbers: a third literal, with nothing to do with either.
+  was Python's `&` of two numbers, and the result was taken for a literal. With both
+  over 1 to 3 it is that of `x == 1`, so the one right answer never came out.
   `|`, `^`, `>>` and `==` between comparisons went wrong the same way. So did
   `x.is_(2)`, `x.ge(2)` and `x.le(2)`, and `x == y == z` kept only `y == z`. The
   model solved, and nothing said so. A comparison added on its own was always right.

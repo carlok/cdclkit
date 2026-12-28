@@ -3,10 +3,10 @@
 """Combining the modelling layer's constraints with Python's operators.
 
 `x == 2` on an `IntVar` used to be an int, the number of its literal, so
-`(x == 2) & (y == 2)` was Python's `&` of two numbers: a third literal, with
-nothing to do with either. The model solved, and the answer was wrong. Every
-expression here is checked against the same expression on plain values, over
-every assignment.
+`(x == 2) & (y == 2)` was Python's `&` of two numbers, taken for a literal: that
+of `x == 1` when both range over 1 to 3. The model solved, and the answer was
+wrong. Every expression here is checked against the same expression on plain
+values, over every assignment.
 """
 
 from __future__ import annotations
