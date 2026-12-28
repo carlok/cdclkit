@@ -20,13 +20,14 @@ release workflow can no longer publish half a release. The `[native]` extra pins
 - **Combining comparisons of an `IntVar` gave wrong answers, in every release so
   far.** `x == 2` was an int, the number of its literal, so `(x == 2) & (y == 2)`
   was Python's `&` of two numbers: a third literal, with nothing to do with either.
-  `|`, `^`, `>>` and `==` between comparisons went wrong the same way, and
-  `x == y == z` kept only `y == z`. The model solved, and nothing said so. A
-  comparison added on its own was always right. `x == 2` and `x != 2` are now
-  `BoolVar`s, and all constraints combine with `& | ^ >> ~ == !=` and `iff`.
+  `|`, `^`, `>>` and `==` between comparisons went wrong the same way. So did
+  `x.is_(2)`, `x.ge(2)` and `x.le(2)`, and `x == y == z` kept only `y == z`. The
+  model solved, and nothing said so. A comparison added on its own was always right.
+  All constraints now combine with `& | ^ >> ~ == !=` and `iff`.
   **Refused now, where before they compiled to something else:** `and`, `or`, `not`
   and chained comparisons on any constraint; `sum([x == 1, y == 1]) <= 1`, and `<=`
-  between constraints; `neg(a)` on a `BoolVar`, which is written `~a`.
+  between constraints; `neg(a)`, `a >> 1` and `a & 1`, which work on the literal
+  `a.lit` and read 1 as a literal when `a` is a `BoolVar`. Its negation is `~a`.
 - **A constraint could be about another constraint's variables, in every release so
   far.** `at_most_k` over `x1` to `x4`, on a formula that declares nothing, takes
   `x5` and up for its counter. A second one over the caller's own `x5` to `x8` was
@@ -58,6 +59,18 @@ release workflow can no longer publish half a release. The `[native]` extra pins
 - `native/Cargo.toml` claimed Rust 1.70, but the locked pyo3 needs 1.85, so a
   source build of `cdclkit-native` always needed 1.85. The manifest now says 1.85,
   and CI builds with exactly that version.
+
+### Changed
+
+- **`x == 2`, `x != 2`, `x.is_(2)`, `x.ge(2)` and `x.le(2)` are `BoolVar`s, where they
+  were ints.** A model takes them as before. So do an `Encoder`, `optimise` and
+  `Solver.solve(assumptions)`, which now accept any `BoolVar`. Where the number itself
+  is needed, it is `x.ge(2).lit`: in a clause added straight to a `CNF` or a `Solver`,
+  and in arithmetic such as `model[l >> 1]`. `neg(x == 2)` is written `~(x == 2)`.
+  Each of these raises `TypeError` until it is changed.
+- An `Encoder` refuses `True` and `False` in a list of literals. They are the ints 1
+  and 0, and were read as literals of variable 0. In an expression tree they are
+  still constants.
 
 ### Release
 

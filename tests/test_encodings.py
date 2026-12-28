@@ -24,6 +24,7 @@ from tests.util import fuzz_cases, fuzz_seed
 from dratify.cnf import CNF
 from cdclkit.encodings import (Encoder, Optimiser, Totalizer, at_most_k, at_most_one,
                                exactly_k, optimise)
+from cdclkit.model import BoolVar
 from dratify.lits import mk_lit, neg
 from cdclkit.solver import Solver
 
@@ -617,7 +618,8 @@ class TestModellingOperators(unittest.TestCase):
         sols = {s[x] for s in m.solutions(project=[x])}
         self.assertEqual(sols, {4, 5, 6})
         # a bound outside the domain is a constant, not an error
-        self.assertIsInstance(x.ge(99), int)
+        m.add(x.ge(99))
+        self.assertIsNone(m.solve())
 
 
 class TestModelSolvesWhatItHolds(unittest.TestCase):
@@ -1008,7 +1010,7 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
         "and_gate": lambda e, x, y: e.and_gate([y, x]),
         "or_gate": lambda e, x, y: e.or_gate([y, x]),
         "xor_gate": lambda e, x, y: e.xor_gate(y, x),
-        "ite": lambda e, x, y: e.ite(y, x, neg(y)),
+        "ite": lambda e, x, y: e.ite(y, x, y),
         "out": lambda e, x, y: e.and_gate([y], out=x),
         "xor_chain": lambda e, x, y: e.xor_chain([y, x]),
         "tseitin": lambda e, x, y: e.tseitin(("and", y, ("not", x))),
@@ -1025,6 +1027,8 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
         "at_least_one": lambda e, x, y: e.at_least_one([y, x]),
         "exactly_k": lambda e, x, y: e.exactly_k([y, x], 1),
         "pb_leq": lambda e, x, y: e.pb_leq([1, 1], [y, x], 1),
+        "pb_geq": lambda e, x, y: e.pb_geq([1, 1], [y, x], 1),
+        "assert_pb_eq": lambda e, x, y: e.assert_pb_eq([2, 1], [y, x], 1),
         "totalizer": lambda e, x, y: Totalizer(e, [y, x]),
     }
 
@@ -1049,6 +1053,24 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "new_var"):
                     use(enc, neg(mk_lit(4)), mk_lit(0))
                 self.assertEqual((f.nvars, f.clauses), before)
+
+    def test_a_boolvar_is_its_literal_whoever_asks(self):
+        for name, use in self.USERS.items():
+            with self.subTest(name):
+                plain, model = CNF(4), CNF(4)
+                use(Encoder(plain), 3, 4)
+                use(Encoder(model), BoolVar(None, 3), BoolVar(None, 4))
+                self.assertEqual((model.nvars, model.clauses), (plain.nvars, plain.clauses))
+
+    def test_a_python_bool_is_refused_whoever_asks(self):
+        """True is the int 1, which is the literal "not variable 0"."""
+        for name, use in self.USERS.items():
+            if name in ("tseitin", "assert_expr"):
+                continue  # in a tree it is a constant
+            for constant in (True, False):
+                with self.subTest(name, constant=constant):
+                    with self.assertRaisesRegex(TypeError, str(constant)):
+                        use(Encoder(CNF(4)), constant, 4)
 
     def test_a_signed_literal_is_refused_whoever_asks(self):
         """`-1 ^ 1` is `-2`, so a gate over DIMACS -1 and -2 was the constant false."""

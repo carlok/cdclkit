@@ -42,10 +42,15 @@ this module uses exactly that.
 from __future__ import annotations
 
 from itertools import product
-from typing import Iterable, Sequence
+from typing import TYPE_CHECKING, Iterable, Sequence
 
 from dratify.cnf import CNF
 from dratify.lits import mk_lit, neg
+
+if TYPE_CHECKING:
+    from .model import BoolVar
+
+    Lit = int | BoolVar  # what a constraint takes; what it returns is an int
 
 __all__ = [
     "Encoder",
@@ -93,6 +98,14 @@ def _as_sink(target):
     return target
 
 
+def _literal(x) -> int:
+    """A literal from what is not a plain int: a BoolVar of the model."""
+    if isinstance(x, bool):
+        raise TypeError(f"expected a literal, got {x}, which is the int {int(x)} and so "
+                        f"would be a literal of variable 0")
+    return getattr(x, "lit", x)
+
+
 # --------------------------------------------------------------------------
 # the encoder
 # --------------------------------------------------------------------------
@@ -116,9 +129,11 @@ class Encoder:
     assumption, so a program that numbers its own variables should declare them
     before the first constraint.
 
+    A literal can also be a ``BoolVar`` of :mod:`cdclkit.model`.
+
     For whoever adds an encoding here: a public method passes its literals through
-    ``_inputs`` and what it returns through ``_give``. In between, ``_aux`` takes a
-    variable and ``_add`` emits a clause.
+    ``_inputs``, before anything else, and what it returns through ``_give``. In
+    between, ``_aux`` takes a variable and ``_add`` emits a clause.
     """
 
     #: Cap on direct XOR expansion, which emits 2^(k-1) clauses.  16 inputs is
@@ -168,7 +183,7 @@ class Encoder:
             del self._names[lit >> 1]
         return lit
 
-    def _inputs(self, lits: Iterable[int]) -> list[int]:
+    def _inputs(self, lits: Iterable[Lit]) -> list[int]:
         """The caller's literals, whose variables are the caller's from now on.
 
         Even when the constraint then has nothing to say about them, so this comes
@@ -177,7 +192,7 @@ class Encoder:
         undeclared inputs read `x1 -> ~x1`. One that is already taken is refused,
         and so is a signed literal, before `neg` makes -2 of -1.
         """
-        lits = list(lits)
+        lits = [l if type(l) is int else _literal(l) for l in lits]
         names, n = self._names, self.sink.nvars
         for l in lits:
             if l < 0:
@@ -195,7 +210,7 @@ class Encoder:
                 n += 1
         return lits
 
-    def _output(self, out: int | None) -> int | None:
+    def _output(self, out: Lit | None) -> int | None:
         return None if out is None else self._inputs((out,))[0]
 
     def _expression(self, expr):
@@ -210,14 +225,14 @@ class Encoder:
         self._inputs(leaves)
         return expr
 
-    def add(self, lits: Iterable[int]) -> None:
+    def add(self, lits: Iterable[Lit]) -> None:
         self._add(self._inputs(lits))
 
     def _add(self, lits: list[int]) -> None:
         self.n_clauses_emitted += 1
         self.sink.add(lits)
 
-    def add_all(self, clauses: Iterable[Iterable[int]]) -> None:
+    def add_all(self, clauses: Iterable[Iterable[Lit]]) -> None:
         for c in clauses:
             self.add(c)
 
@@ -240,7 +255,7 @@ class Encoder:
 
     # -- gates --------------------------------------------------------------
 
-    def and_gate(self, lits: Iterable[int], out: int | None = None) -> int:
+    def and_gate(self, lits: Iterable[Lit], out: Lit | None = None) -> int:
         """``out <-> AND(lits)``.  Returns ``out``."""
         return self._give(self._and(self._inputs(lits), self._output(out)))
 
@@ -263,12 +278,13 @@ class Encoder:
         self._add([out] + [neg(l) for l in lits])  # AND(lits) -> out
         return out
 
-    def or_gate(self, lits: Iterable[int], out: int | None = None) -> int:
+    def or_gate(self, lits: Iterable[Lit], out: Lit | None = None) -> int:
         """``out <-> OR(lits)``."""
-        inner = self.and_gate([neg(l) for l in lits], None if out is None else neg(out))
-        return neg(inner)
+        lits, out = self._inputs(lits), self._output(out)
+        inner = self._and([neg(l) for l in lits], None if out is None else neg(out))
+        return self._give(neg(inner))
 
-    def xor_gate(self, a: int, b: int, out: int | None = None) -> int:
+    def xor_gate(self, a: Lit, b: Lit, out: Lit | None = None) -> int:
         """``out <-> a XOR b``."""
         return self._give(self._xor(*self._inputs((a, b)), self._output(out)))
 
@@ -285,7 +301,7 @@ class Encoder:
         self._add([out, a, neg(b)])
         return out
 
-    def xor_chain(self, lits: Iterable[int], value: bool = True) -> None:
+    def xor_chain(self, lits: Iterable[Lit], value: bool = True) -> None:
         """Assert ``XOR(lits) == value`` with a chain of 3-variable XOR gates.
 
         A direct CNF encoding of a k-way XOR needs 2^(k-1) clauses; the chain
@@ -312,7 +328,7 @@ class Encoder:
             self._add([a, neg(b)])
             self._add([neg(a), b])
 
-    def ite(self, c: int, t: int, e: int, out: int | None = None) -> int:
+    def ite(self, c: Lit, t: Lit, e: Lit, out: Lit | None = None) -> int:
         """``out <-> (c ? t : e)``, the primitive every BDD encoding needs."""
         return self._give(self._ite(*self._inputs((c, t, e)), self._output(out)))
 
@@ -334,12 +350,14 @@ class Encoder:
         self._add([t, e, neg(out)])
         return out
 
-    def implies(self, a: int, b: int) -> None:
-        self.add([neg(a), b])
+    def implies(self, a: Lit, b: Lit) -> None:
+        a, b = self._inputs((a, b))
+        self._add([neg(a), b])
 
-    def equiv(self, a: int, b: int) -> None:
-        self.add([neg(a), b])
-        self.add([a, neg(b)])
+    def equiv(self, a: Lit, b: Lit) -> None:
+        a, b = self._inputs((a, b))
+        self._add([neg(a), b])
+        self._add([a, neg(b)])
 
     def _simplify_and(self, lits: Sequence[int]) -> list[int] | None:
         """Deduplicate; return None when the conjunction is trivially false."""
@@ -384,6 +402,8 @@ class Encoder:
             return self._constant(expr)
         if isinstance(expr, int):
             return expr
+        if not isinstance(expr, tuple):
+            return _literal(expr)
         op = expr[0]
         if op == "not":
             return neg(self._tseitin(expr[1], -polarity))
@@ -446,7 +466,7 @@ class Encoder:
 
     # ------------------------------------------------------------ at-most-one
 
-    def amo_pairwise(self, lits: Iterable[int]) -> None:
+    def amo_pairwise(self, lits: Iterable[Lit]) -> None:
         """n(n-1)/2 clauses, no auxiliary variables.  Best for n <= 6."""
         self._pairwise(self._inputs(lits))
 
@@ -457,7 +477,7 @@ class Encoder:
             for j in range(i + 1, n):
                 self._add([li, neg(lits[j])])
 
-    def amo_binary(self, lits: Iterable[int]) -> None:
+    def amo_binary(self, lits: Iterable[Lit]) -> None:
         """Bimander/binary encoding: ceil(log2 n) aux vars, n*log n clauses.
 
         Each input is assigned a distinct bit pattern and forced to agree with
@@ -479,7 +499,7 @@ class Encoder:
             for b in range(bits):
                 self._add([nx, code[b] if (i >> b) & 1 else neg(code[b])])
 
-    def amo_commander(self, lits: Iterable[int], group: int = 3) -> None:
+    def amo_commander(self, lits: Iterable[Lit], group: int = 3) -> None:
         """Klieber-Kwon commander encoding: linear size *and* arc consistent.
 
         Split the inputs into groups.  Each group gets a commander variable
@@ -508,7 +528,7 @@ class Encoder:
             commanders.append(c)
         self._commander(commanders, group)
 
-    def at_most_one(self, lits: Iterable[int], method: str = "auto") -> None:
+    def at_most_one(self, lits: Iterable[Lit], method: str = "auto") -> None:
         lits = self._inputs(lits)
         if method == "auto":
             method = "pairwise" if len(lits) <= 6 else "commander"
@@ -525,17 +545,17 @@ class Encoder:
         else:
             raise ValueError(f"unknown at-most-one method {method!r}")
 
-    def at_least_one(self, lits: Iterable[int]) -> None:
+    def at_least_one(self, lits: Iterable[Lit]) -> None:
         self.add(lits)
 
-    def exactly_one(self, lits: Iterable[int], method: str = "auto") -> None:
+    def exactly_one(self, lits: Iterable[Lit], method: str = "auto") -> None:
         lits = self._inputs(lits)
         self.at_least_one(lits)
         self.at_most_one(lits, method)
 
     # -------------------------------------------------------------- at-most-k
 
-    def amk_sequential(self, lits: Iterable[int], k: int) -> None:
+    def amk_sequential(self, lits: Iterable[Lit], k: int) -> None:
         """Sinz's sequential counter: n*k aux vars, ~2nk clauses, arc consistent.
 
         ``s[i][j]`` means "at least j of the first i inputs are true".  The
@@ -567,13 +587,13 @@ class Encoder:
             self._add([neg(lits[i]), neg(s[i - 1][k - 1])])
         self._add([neg(lits[n - 1]), neg(s[n - 2][k - 1])])
 
-    def amk_totalizer(self, lits: Sequence[int], k: int) -> "Totalizer":
+    def amk_totalizer(self, lits: Sequence[Lit], k: int) -> "Totalizer":
         """Build a totalizer and assert ``sum <= k``.  Returns the totalizer."""
         t = Totalizer(self, lits, max_count=k + 1)
         t.assert_at_most(k)
         return t
 
-    def at_most_k(self, lits: Iterable[int], k: int, method: str = "auto") -> None:
+    def at_most_k(self, lits: Iterable[Lit], k: int, method: str = "auto") -> None:
         lits = self._inputs(lits)
         n = len(lits)
         if k < 0:  # before `k >= n`, which would call -1 of nothing vacuous
@@ -597,7 +617,7 @@ class Encoder:
         else:
             raise ValueError(f"unknown at-most-k method {method!r}")
 
-    def at_least_k(self, lits: Iterable[int], k: int, method: str = "auto") -> None:
+    def at_least_k(self, lits: Iterable[Lit], k: int, method: str = "auto") -> None:
         """``sum(lits) >= k``  <=>  ``sum(~lits) <= n - k``."""
         lits = self._inputs(lits)
         n = len(lits)
@@ -611,14 +631,14 @@ class Encoder:
             return
         self.at_most_k([neg(l) for l in lits], n - k, method)
 
-    def exactly_k(self, lits: Iterable[int], k: int, method: str = "auto") -> None:
+    def exactly_k(self, lits: Iterable[Lit], k: int, method: str = "auto") -> None:
         lits = self._inputs(lits)
         self.at_most_k(lits, k, method)
         self.at_least_k(lits, k, method)
 
     # ------------------------------------------------------- pseudo-boolean
 
-    def pb_leq(self, weights: Sequence[int], lits: Sequence[int], bound: int) -> int:
+    def pb_leq(self, weights: Sequence[int], lits: Sequence[Lit], bound: int) -> int:
         """Encode ``sum(w_i * l_i) <= bound`` as a BDD; returns the root literal.
 
         The BDD is the reduced decision diagram of the constraint under the
@@ -675,16 +695,17 @@ class Encoder:
         root = build(0, b)
         return root
 
-    def pb_geq(self, weights: Sequence[int], lits: Sequence[int], bound: int) -> int:
+    def pb_geq(self, weights: Sequence[int], lits: Sequence[Lit], bound: int) -> int:
         """``sum(w_i l_i) >= bound``, by negating every literal."""
-        total = sum(weights)
-        return self.pb_leq(weights, [neg(l) for l in lits], total - bound)
+        lits = [neg(l) for l in self._inputs(lits)]
+        return self.pb_leq(weights, lits, sum(weights) - bound)
 
     def assert_pb_leq(self, weights, lits, bound: int) -> None:
         self._add([self._pb_leq(weights, self._inputs(lits), bound)])
 
     def assert_pb_geq(self, weights, lits, bound: int) -> None:
-        self.assert_pb_leq(weights, [neg(l) for l in lits], sum(weights) - bound)
+        lits = [neg(l) for l in self._inputs(lits)]
+        self.assert_pb_leq(weights, lits, sum(weights) - bound)
 
     def assert_pb_eq(self, weights, lits, value: int) -> None:
         self.assert_pb_leq(weights, lits, value)
@@ -720,7 +741,7 @@ class Totalizer:
     decide them.
     """
 
-    def __init__(self, enc: Encoder, lits: Iterable[int], max_count: int | None = None):
+    def __init__(self, enc: Encoder, lits: Iterable[Lit], max_count: int | None = None):
         self.enc = enc
         self.inputs = enc._inputs(lits)
         self.max_count = len(self.inputs) if max_count is None else min(
@@ -874,17 +895,17 @@ class Optimiser:
         best = opt.run(target=best[0] - 5)   # resume with a stronger demand
     """
 
-    def __init__(self, solver, soft_lits: Sequence[int], minimise: bool = True) -> None:
+    def __init__(self, solver, soft_lits: Sequence[Lit], minimise: bool = True) -> None:
         from .solver import Solver  # local import: avoids a cycle at module load
 
         assert isinstance(solver, Solver)
         self.solver = solver
         self.minimise = minimise
-        self.soft = list(soft_lits)
+        self.enc = Encoder(solver)
+        self.soft = self.enc._inputs(soft_lits)
         # counting "true among soft" for minimisation, "false among soft" for
         # maximisation, which is the same counter over negated literals
         self.counted = self.soft if minimise else [neg(l) for l in self.soft]
-        self.enc = Encoder(solver)
         self.totalizer = Totalizer(self.enc, self.counted) if self.counted else None
         self.best: tuple[int, list[bool]] | None = None
         self.iterations = 0
@@ -954,7 +975,7 @@ class Optimiser:
 def optimise(
 
     solver,
-    soft_lits: Sequence[int],
+    soft_lits: Sequence[Lit],
     minimise: bool = True,
     assumption_based: bool = True,
     on_improve=None,

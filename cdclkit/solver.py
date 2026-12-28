@@ -70,11 +70,14 @@ outweighed, it was wrong on its own terms.
 from __future__ import annotations
 
 import time
-from typing import Iterable, Sequence
+from typing import TYPE_CHECKING, Iterable, Sequence
 
 from dratify.cnf import CNF, Clause
 from .heap import ActivityHeap
 from dratify.lits import F, T, U, from_dimacs, to_dimacs
+
+if TYPE_CHECKING:
+    from .encodings import Lit
 
 #: probSAT break-count weights, ``(0.9 + brk) ** -2.06``, as literals.
 #:
@@ -1385,11 +1388,11 @@ class Solver:
 
     def solve(
         self,
-        assumptions: Sequence[int] = (),
+        assumptions: Sequence[Lit] = (),
         max_conflicts: int | None = None,
         deadline: float | None = None,
     ) -> bool | None:
-        """Solve under ``assumptions``.
+        """Solve under ``assumptions``, each a literal or a ``BoolVar`` of a model.
 
         Returns True (satisfiable, :attr:`model` set), False (unsatisfiable,
         :attr:`conflict` set when assumptions were used) or None when a
@@ -1399,7 +1402,7 @@ class Solver:
         level, and a level with no variable of its own overran `_lbd_stamp`.
         """
         self._check_whole()
-        assumptions = list(dict.fromkeys(assumptions))
+        assumptions = list(dict.fromkeys(getattr(a, "lit", a) for a in assumptions))
         for l in assumptions:
             if l < 0:
                 raise ValueError(

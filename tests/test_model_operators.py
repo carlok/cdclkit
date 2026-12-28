@@ -12,9 +12,11 @@ every assignment.
 from __future__ import annotations
 
 import itertools
+import operator
 import random
 import unittest
 
+from cdclkit.encodings import optimise
 from cdclkit.model import Model
 from dratify.lits import neg
 
@@ -49,6 +51,12 @@ class TestConstraintsCombine(unittest.TestCase):
         ("differ", lambda a, x, y: (x == 3) != (y == 1), lambda a, x, y: (x == 3) != (y == 1)),
         ("!= first", lambda a, x, y: (x != 3) & (y != 1), lambda a, x, y: x != 3 and y != 1),
         ("in_ first", lambda a, x, y: x.in_([1, 2]) & (y == 1), lambda a, x, y: x != 3 and y == 1),
+        ("is_ first", lambda a, x, y: x.is_(2) & y.is_(2), lambda a, x, y: x == y == 2),
+        ("bounds", lambda a, x, y: x.ge(2) & y.le(1), lambda a, x, y: x >= 2 and y <= 1),
+        ("either bound", lambda a, x, y: x.le(1) | y.ge(3), lambda a, x, y: x <= 1 or y >= 3),
+        ("not a bound", lambda a, x, y: ~x.ge(2) ^ y.le(2), lambda a, x, y: (x < 2) != (y <= 2)),
+        ("bounds past the domain", lambda a, x, y: (x.ge(0) & y.le(9)) >> (x.le(0) | y.ge(4)),
+         lambda a, x, y: False),
         ("two variables first", lambda a, x, y: (x == y) & (x == 2), lambda a, x, y: x == y == 2),
         ("boolean first", lambda a, x, y: a & (x == 2), lambda a, x, y: a and x == 2),
         ("boolean last", lambda a, x, y: (x == 2) & a, lambda a, x, y: a and x == 2),
@@ -105,6 +113,9 @@ def _random_tree(rng, depth):
             (lambda a, x, y: x == c, lambda a, x, y: x == c),
             (lambda a, x, y: y == c, lambda a, x, y: y == c),
             (lambda a, x, y: y != c, lambda a, x, y: y != c),
+            (lambda a, x, y: x.is_(c), lambda a, x, y: x == c),
+            (lambda a, x, y: x.ge(c), lambda a, x, y: x >= c),
+            (lambda a, x, y: y.le(c), lambda a, x, y: y <= c),
             (lambda a, x, y: x.in_(vals), lambda a, x, y: x in vals),
             (lambda a, x, y: x == y, lambda a, x, y: x == y),
             (lambda a, x, y: x != y, lambda a, x, y: x != y),
@@ -141,6 +152,7 @@ class TestWhatPythonWouldAnswerIsRefused(unittest.TestCase):
         a, b, x, y = self.a, self.b, self.x, self.y
         for name, p in {
             "x == 3": x == 3, "x != 3": x != 3, "x == y": x == y, "x != y": x != y,
+            "is_": x.is_(3), "ge": x.ge(2), "le": x.le(2), "le all": x.le(3), "ge none": x.ge(4),
             "in_": x.in_([1]), "a & b": a & b, "a | b": a | b, "a ^ b": a ^ b,
             "a >> b": a >> b, "iff": a.iff(b), "~(a & b)": ~(a & b), "a == b": a == b,
         }.items():
@@ -167,17 +179,29 @@ class TestWhatPythonWouldAnswerIsRefused(unittest.TestCase):
             times=lambda: 2 * (x == 1),
             minus=lambda: -(x == 1),
             order=lambda: (x == 1) <= (y == 1),
+            bounds=lambda: x.ge(2) + y.ge(2),
             trees_plus=lambda: (a & (x == 1)) + (a & (y == 1)),
             trees_times=lambda: 2 * (a & (x == 1)),
             trees_order=lambda: (a & (x == 1)) <= (a & (y == 1)),
         )
 
-    def test_neg_is_for_literals(self):
-        """`neg(l)` is `l ^ 1`, and here 1 would be read as a literal."""
+    def test_literal_arithmetic_is_for_literals(self):
+        """On a literal, `^ 1` is `neg`, `>> 1` is its variable and `& 1` its sign. Here
+        the 1 would be read as a literal, and `x.is_(3) >> 1 in used` would be False."""
         a, x = self.a, self.x
-        self._refused(variable=lambda: neg(a), comparison=lambda: neg(x == 3),
-                      tree=lambda: neg(a & (x == 3)))
+        for name, c in {"variable": a, "comparison": x == 3, "is_": x.is_(3),
+                        "bound": x.ge(2), "tree": a & (x == 3)}.items():
+            with self.subTest(name):
+                self._refused(neg=lambda: neg(c), variable=lambda: c >> 1,
+                              sign=lambda: c & 1, negative=lambda: c | 1)
         self.assertEqual(neg(a.lit), (~a).lit)
+
+    def test_any_other_raw_literal_on_the_right_is_taken(self):
+        a, b, x = self.a, self.b, self.x
+        for c, l in ((b, b.lit), (~b, neg(b.lit)), (a, 0), (x == 3, (x == 3).lit)):
+            for op in (operator.and_, operator.or_, operator.xor, operator.rshift):
+                with self.subTest(op=op.__name__, literal=l):
+                    self.assertEqual(tuple(op(x == 1, l)), tuple(op(x == 1, c)))
 
     def test_an_int_on_the_left_is_refused(self):
         """In `a == 1 & b` Python computes `1 & b` first, and 1 is a literal."""
@@ -192,7 +216,7 @@ class TestWhatPythonWouldAnswerIsRefused(unittest.TestCase):
 
 
 class TestAComparisonIsALiteralToo(unittest.TestCase):
-    """Wherever a `BoolVar` or a literal goes, `x == 3` goes."""
+    """Wherever a `BoolVar` or a literal goes, `x == 3` goes, and so does `x.ge(3)`."""
 
     def setUp(self):
         self.m = m = Model()
@@ -203,28 +227,77 @@ class TestAComparisonIsALiteralToo(unittest.TestCase):
                 for s in self.m.solutions(project=[self.x, self.y])}
 
     def test_in_a_clause(self):
-        self.m.add_clause([self.x == 3, self.y == 1])
+        self.m.add_clause([self.x.ge(3), self.y == 1])
         self.assertEqual(self._pairs(), {(x, y) for x in DOM for y in DOM if x == 3 or y == 1})
 
     def test_in_a_cardinality_constraint(self):
-        self.m.exactly_one([self.x == 1, self.x == 2, self.y == 1])
+        self.m.exactly_one([self.x == 1, self.x.is_(2), self.y.le(1)])
         self.assertEqual(self._pairs(),
                          {(x, y) for x in DOM for y in DOM if (x < 3) + (y == 1) == 1})
 
     def test_in_a_weighted_sum(self):
-        self.m.sum_geq([2, 1], [self.x == 3, self.y == 1], 3)
+        self.m.sum_geq([2, 1], [self.x.ge(3), self.y == 1], 3)
         self.assertEqual(self._pairs(), {(3, 1)})
 
     def test_as_an_assumption(self):
         self.m.add(self.x == self.y)
         self.assertEqual(self.m.solve(assumptions=[self.x == 3])[self.y], 3)
         self.assertIsNone(self.m.solve(assumptions=[self.x == 3, self.y == 1]))
+        self.assertIsNone(self.m.solve(assumptions=[self.x.ge(3), self.y.le(2)]))
 
     def test_read_back_from_a_solution(self):
         self.m.add(self.x == 3)
         sol = self.m.solve()
         self.assertTrue(sol[self.x == 3])
         self.assertFalse(sol[self.x == 1])
+
+    def test_a_bound_read_back_from_a_solution(self):
+        low, high = self.x.ge(2), self.x.le(2)
+        self.m.add(self.x == 3)
+        sol = self.m.solve()
+        self.assertEqual((sol[low], sol[high]), (True, False))
+
+    def test_looking_one_up_is_right_or_refused(self):
+        """`x.is_(3) in set(solver.conflict)` compared ints. With a hash of its own a
+        BoolVar would never be found there, and nothing would say so."""
+        b = self.x.is_(3)
+        self.assertIn(b, {b})
+        self.assertNotIn(b, {self.x.is_(1).lit, self.y.is_(3).lit})
+        for where in ({b.lit}, {b.lit: 0}, [b.lit], {self.x.is_(3)}):
+            with self.subTest(where=where), self.assertRaises(TypeError):
+                b in where
+
+    def test_in_an_encoder(self):
+        self.m.enc.assert_expr(("or", self.x.ge(3), ("not", self.y.is_(1))))
+        self.m.enc.implies(self.x.ge(3), self.y == 2)
+        self.assertEqual(self._pairs(), {(x, y) for x in DOM for y in DOM
+                                         if (y == 2 if x == 3 else y != 1)})
+
+    def test_as_a_solver_assumption(self):
+        self.m.add(self.x == self.y)
+        high = self.y.ge(3)
+        s = self.m.build_solver()
+        self.assertTrue(s.solve([self.x.is_(3), high]))
+        self.assertFalse(s.solve([self.x.is_(1), high]))
+
+    def test_as_soft_literals(self):
+        """The model has no optimiser of its own, so this is how one is used."""
+        self.m.add((self.x == 3) | (self.y == 3))
+        soft = [self.x.ge(2), self.x.is_(3), self.y.ge(2), self.y == 3]
+        for minimise, best in ((True, 2), (False, 4)):
+            for assumption_based in (True, False):
+                with self.subTest(minimise=minimise, assumption_based=assumption_based):
+                    got = optimise(self.m.build_solver(), soft, minimise=minimise,
+                                   assumption_based=assumption_based)
+                    self.assertEqual(got[0], best)
+
+    def test_not_straight_into_a_formula(self):
+        """`CNF.add` and `Solver.add_clause` take literals, and say how to get one."""
+        for target in (self.m.cnf.add, self.m.build_solver().add_clause):
+            with self.assertRaisesRegex(TypeError, r"\.lit"):
+                target([self.x.ge(2)])
+        self.m.cnf.add([self.x.ge(2).lit])
+        self.assertEqual({x for x, _ in self._pairs()}, {2, 3})
 
 
 if __name__ == "__main__":
