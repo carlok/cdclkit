@@ -70,14 +70,20 @@ outweighed, it was wrong on its own terms.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Iterable, Sequence
+from typing import Iterable, Protocol, Sequence
 
 from dratify.cnf import CNF, Clause
 from .heap import ActivityHeap
 from dratify.lits import F, T, U, from_dimacs, to_dimacs
 
-if TYPE_CHECKING:
-    from .encodings import Lit
+
+class _HasLit(Protocol):
+    lit: int
+
+
+#: What an assumption or a constraint can be over: a literal, or a `BoolVar` of
+#: :mod:`cdclkit.model`, which has one. What comes back is always an int.
+Lit = int | _HasLit
 
 #: probSAT break-count weights, ``(0.9 + brk) ** -2.06``, as literals.
 #:

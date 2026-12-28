@@ -44,16 +44,11 @@ from __future__ import annotations
 from itertools import product
 from operator import is_
 from types import MethodType
-from typing import TYPE_CHECKING, Iterable, Sequence
+from typing import Iterable, Sequence
 
 from dratify.cnf import CNF
 from dratify.lits import mk_lit, neg
-from .solver import LAST_TAKEN
-
-if TYPE_CHECKING:
-    from .model import BoolVar
-
-    Lit = int | BoolVar  # what a constraint takes; what it returns is an int
+from .solver import LAST_TAKEN, Lit, Solver
 
 __all__ = [
     "Encoder",
@@ -1027,8 +1022,6 @@ class Optimiser:
     """
 
     def __init__(self, solver, soft_lits: Sequence[Lit], minimise: bool = True) -> None:
-        from .solver import Solver  # local import: avoids a cycle at module load
-
         assert isinstance(solver, Solver)
         self.solver = solver
         self.minimise = minimise
