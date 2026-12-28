@@ -893,6 +893,10 @@ class Optimiser:
         best = opt.run()                 # linear SAT-UNSAT search
         ...
         best = opt.run(target=best[0] - 5)   # resume with a stronger demand
+
+    With ``minimise=False`` the search minimises the number of *false* soft
+    literals. ``target``, :meth:`solve_with_bound` and :attr:`best` count those,
+    while :meth:`run` returns, and ``on_improve`` receives, the number of true ones.
     """
 
     def __init__(self, solver, soft_lits: Sequence[Lit], minimise: bool = True) -> None:
@@ -957,7 +961,7 @@ class Optimiser:
             if self.best is None or n < self.best[0]:
                 self.best = (n, model)
                 if on_improve is not None:
-                    on_improve(n, model)
+                    on_improve(*self.result())
             if n == 0:
                 break
             if max_iterations and done >= max_iterations:
@@ -992,6 +996,7 @@ def optimise(
     solver keeps every clause it learned across iterations.
 
     Returns ``(best_count, best_model)`` or None when the instance is UNSAT.
+    ``on_improve`` is called with the same pair each time a better one is found.
 
     This builds a fresh totalizer, so calling it twice on the same solver
     encodes the counter twice.  Use :class:`Optimiser` when you need more than
@@ -1008,7 +1013,7 @@ def optimise(
             n = opt.count(model)
             opt.best = (n, model)
             if on_improve is not None:
-                on_improve(n, model)
+                on_improve(*opt.result())
             if n == 0:
                 break
             bound = n - 1

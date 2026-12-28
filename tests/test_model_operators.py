@@ -273,6 +273,33 @@ class TestAComparisonIsALiteralToo(unittest.TestCase):
         self.assertEqual(self._pairs(), {(x, y) for x in DOM for y in DOM
                                          if (y == 2 if x == 3 else y != 1)})
 
+    def test_in_a_weighted_sum_and_a_parity(self):
+        x, y = self.x, self.y
+        for name, add, holds in (
+            ("sum_leq", lambda: self.m.sum_leq([2, 3], [x.ge(2), y == 1], 4),
+             lambda a, b: 2 * (a >= 2) + 3 * (b == 1) <= 4),
+            ("sum_geq", lambda: self.m.sum_geq([2, 3], [x.ge(2), y == 1], 3),
+             lambda a, b: 2 * (a >= 2) + 3 * (b == 1) >= 3),
+            ("odd", lambda: self.m.parity([x.ge(2), (y == 1).lit]),
+             lambda a, b: (a >= 2) != (b == 1)),
+            ("even", lambda: self.m.parity([x.ge(2), y == 1], odd=False),
+             lambda a, b: (a >= 2) == (b == 1)),
+        ):
+            with self.subTest(name):
+                self.setUp()
+                x, y = self.x, self.y
+                add()
+                self.assertEqual(self._pairs(), {(a, b) for a in DOM for b in DOM if holds(a, b)})
+        self.assertRaises(TypeError, self.m.sum_leq, [1], ["x"], 1)
+
+    def test_read_back_from_a_solution(self):
+        self.m.add(self.x == 3)
+        s = self.m.solve()
+        self.assertEqual((s[self.x], s.value(self.x)), (3, 3))
+        self.assertEqual((s[self.x == 3], s[(self.x == 3).lit], s[~(self.x == 3)]),
+                         (True, True, False))
+        self.assertRaises(TypeError, lambda: s["x"])
+
     def test_as_a_solver_assumption(self):
         self.m.add(self.x == self.y)
         high = self.y.ge(3)

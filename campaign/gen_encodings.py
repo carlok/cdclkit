@@ -232,9 +232,9 @@ class _ShiftedOutput(Totalizer):
 
 
 class _LyingOutputs(Totalizer):
-    def __init__(self, enc, lits, max_count=None):
-        super().__init__(enc, lits, max_count)
-        self.outputs = list(reversed(self.outputs))
+    @property
+    def outputs(self):
+        return super().outputs[::-1]
 
 
 class StubTotalizerNoop(Real):
@@ -276,6 +276,13 @@ def _opt_ignores_direction(solver, soft, minimise=True, assumption_based=True, o
     return enc_mod.optimise(solver, soft, True, assumption_based, on_improve)
 
 
+def _opt_false_progress(solver, soft, minimise=True, assumption_based=True, on_improve=None):
+    """What `optimise` did until 0.2.2: false literals counted on the way to a maximum."""
+    def tell(n, model):
+        on_improve(n if minimise else len(soft) - n, model)
+    return enc_mod.optimise(solver, soft, minimise, assumption_based, on_improve and tell)
+
+
 class StubOptFirst(Real):
     optimise = staticmethod(_opt_first_model)
 
@@ -296,11 +303,16 @@ class StubOptDirection(Real):
     optimise = staticmethod(_opt_ignores_direction)
 
 
+class StubOptProgress(Real):
+    optimise = staticmethod(_opt_false_progress)
+
+
 IMPLS = {c.__name__: c for c in (
     Real, StubAcceptAll, StubRejectAll, StubSameCount, StubOffByOne, StubOnlyK0, StubOnlyKn,
     StubOnlyN10, StubOnlyNegated, StubOnlyUnsorted, StubOnlyTotalizerMethod, StubBinaryN3,
     StubRejectsMethods, StubCrashes, StubTotalizerNoop, StubTotalizerSecond, StubTotalizerShift,
     StubTotalizerOutputs, StubOptFirst, StubOptCount, StubOptNone, StubOptModel, StubOptDirection,
+    StubOptProgress,
 )}
 
 
@@ -886,18 +898,14 @@ def task_optimise(impl, cfg, idx):
             continue
         if len(seen) > 1:
             r.c["optimise.improved_more_than_once"] += 1
-        # intermediate models are real, in the counted direction, and strictly improve
-        total = len(soft)
+        # intermediate models are real, their count is right, and they strictly improve
         last = None
         for c, m in seen:
             a = model_counts(m, n, base, card, soft)
-            counted = a if minimise else (None if a is None else total - a)
-            if a is None or counted != c or (last is not None and c >= last):
+            if a is None or a != c or (last is not None and (c >= last if minimise else c <= last)):
                 r.mismatch("optimise_on_improve", None, reported=c, actual=a, previous=last, **d)
                 break
             last = c
-        if not minimise and seen:
-            r.c["observed.maximise_on_improve_reports_false_count"] += 1
     if cfg.get("optimiser_class", True):
         check_optimiser(r, impl, n, base, soft, card, counts, detail)
     return r
@@ -1439,6 +1447,7 @@ SELF_TESTS = (
     ("StubOptNone", dict(sections=("optimise",), opt_instances=150), {"optimise_none_on_sat"}),
     ("StubOptModel", dict(sections=("optimise",), opt_instances=150), {"optimise_bad_model"}),
     ("StubOptDirection", dict(sections=("optimise",), opt_instances=150), {"optimise_not_optimal"}),
+    ("StubOptProgress", dict(sections=("optimise",), opt_instances=150), {"optimise_on_improve"}),
 )
 
 
@@ -1577,9 +1586,6 @@ OBSERVATIONS = [
     "(k >= n, k <= 0, at_least_k with k == 1): see observed.bad_method_accepted.",
     "exactly_one(lits, 'bogus') emits the at-least-one clause and then raises: see "
     "observed.bad_method_left_clauses_behind. No accepted method name does this.",
-    "With minimise=False, on_improve receives the count of false soft literals, while optimise "
-    "returns the count of true ones. The docstrings do not say which: see "
-    "observed.maximise_on_improve_reports_false_count.",
     "With minimise=False, Optimiser.run(target=t) and solve_with_bound(b) bound the false soft "
     "literals, not the value run returns. Judged on that reading.",
     "Encoder.amo_commander(lits, group=1) with two or more inputs raises RecursionError. "

@@ -91,7 +91,6 @@
     "inputs.with_bystander_variables": 4149,
     "observed.bad_method_accepted": 504,
     "observed.bad_method_left_clauses_behind": 77,
-    "observed.maximise_on_improve_reports_false_count": 1600,
     "off_grid.complementary_inputs": 296,
     "off_grid.encoded_after_a_solve": 203,
     "off_grid.k_above_n": 294,
@@ -144,7 +143,7 @@
     "totalizer.solver_solves": 21758,
     "totalizer.window_steps": 847
   },
-  "runtime_seconds": 109.3,
+  "runtime_seconds": 210.5,
   "jobs": 8,
   "regressions": {},
   "mismatches_open": {},
@@ -201,7 +200,6 @@
   "observations": [
     "An unknown method name is ignored wherever the code returns before it looks at the method (k >= n, k <= 0, at_least_k with k == 1): see observed.bad_method_accepted.",
     "exactly_one(lits, 'bogus') emits the at-least-one clause and then raises: see observed.bad_method_left_clauses_behind. No accepted method name does this.",
-    "With minimise=False, on_improve receives the count of false soft literals, while optimise returns the count of true ones. The docstrings do not say which: see observed.maximise_on_improve_reports_false_count.",
     "With minimise=False, Optimiser.run(target=t) and solve_with_bound(b) bound the false soft literals, not the value run returns. Judged on that reading.",
     "Encoder.amo_commander(lits, group=1) with two or more inputs raises RecursionError. at_most_one never passes a group, so the public paths do not reach it."
   ],

@@ -121,6 +121,20 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(code, EXIT_SAT)
         self.assertIn("optimum: 2", out)
 
+    def test_opt_progress_ends_at_the_optimum(self):
+        """`--maximise` printed the number of false literals: 4, 3, 2, 1, then 3."""
+        cnf = os.path.join(self.tmp, "opt.cnf")
+        with open(cnf, "w", encoding="ascii") as fh:
+            fh.write("p cnf 4 2\n-1 -2 0\n3 4 0\n")
+        for flags, best in (([], 1), (["--maximise"], 3)):
+            with self.subTest(flags=flags):
+                code, out = run_cli("opt", cnf, *flags)
+                self.assertEqual(code, EXIT_SAT)
+                seen = [int(line.split()[-1]) for line in out.splitlines()
+                        if line.startswith(("c improved to", "c optimum:"))]
+                self.assertEqual(seen[-2:], [best, best])
+                self.assertEqual(seen[:-1], sorted(seen[:-1], reverse=not flags))
+
     def test_mus_command(self):
         cnf = os.path.join(self.tmp, "broken.cnf")
         with open(cnf, "w", encoding="ascii") as fh:

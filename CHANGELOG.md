@@ -56,6 +56,10 @@ release workflow can no longer publish half a release. The `[native]` extra pins
   `solve_adaptive` takes `prep_rounds` (default 3), and the CLI passes it on. A
   negative count raises `ValueError`. Before, the native engine raised
   `OverflowError` and Python silently ran no rounds.
+- **`cdclkit opt --maximise` printed its progress backwards**: "improved to" 4, 3, 2
+  and 1, then "optimum: 3". The optimum was right. `optimise(minimise=False)` passed
+  `on_improve` the number of false soft literals, and now passes the number it
+  returns.
 - `native/Cargo.toml` claimed Rust 1.70, but the locked pyo3 needs 1.85, so a
   source build of `cdclkit-native` always needed 1.85. The manifest now says 1.85,
   and CI builds with exactly that version.

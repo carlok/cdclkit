@@ -22,8 +22,8 @@ import unittest
 from tests.util import fuzz_cases, fuzz_seed
 
 from dratify.cnf import CNF
-from cdclkit.encodings import (Encoder, Optimiser, Totalizer, at_most_k, at_most_one,
-                               exactly_k, optimise)
+from cdclkit.encodings import (Encoder, Optimiser, Totalizer, at_least_k, at_least_one,
+                               at_most_k, at_most_one, exactly_k, exactly_one, optimise)
 from cdclkit.model import BoolVar
 from dratify.lits import mk_lit, neg
 from cdclkit.solver import Solver
@@ -1229,6 +1229,71 @@ class TestNoInputs(unittest.TestCase):
         self.assertIsNone(m.solve())
 
 
+class TestEveryLimit(unittest.TestCase):
+    """Counts, parities and weighted sums over 0 to 4 inputs, past both ends of the
+    range. The free functions carry them, because half of those had no test."""
+
+    def test_counts(self):
+        for n in range(5):
+            check_against_spec(self, lambda e, xs: at_least_one(e.sink, xs), n,
+                               lambda b: sum(b) >= 1, "at_least_one")
+            for method in AMO_METHODS + ("auto",):
+                check_against_spec(self, lambda e, xs: exactly_one(e.sink, xs, method), n,
+                                   lambda b: sum(b) == 1, f"exactly_one {method}")
+            for k, method in itertools.product(range(-1, n + 2), AMK_METHODS + ("auto",)):
+                for name, constrain, spec in (
+                        ("at_least_k", at_least_k, lambda b: sum(b) >= k),
+                        ("at_most_k", at_most_k, lambda b: sum(b) <= k),
+                        ("exactly_k", exactly_k, lambda b: sum(b) == k)):
+                    check_against_spec(self, lambda e, xs: constrain(e.sink, xs, k, method),
+                                       n, spec, f"{name} k={k} {method}")
+
+    def test_parities(self):
+        for n, odd in itertools.product(range(5), (True, False)):
+            check_against_spec(self, lambda e, xs: e.xor_chain(xs, odd), n,
+                               lambda b: sum(b) % 2 == odd, f"odd={odd}")
+
+    def test_weighted_sums(self):
+        rng = random.Random(fuzz_seed(20261230))
+        for _ in range(fuzz_cases(40)):
+            n = rng.randint(0, 4)
+            ws = [rng.randint(-3, 3) for _ in range(n)]
+            bound = rng.randint(-7, 7)
+            total = lambda b: sum(w * x for w, x in zip(ws, b))
+            for name, constrain, spec in (
+                    ("leq", Encoder.assert_pb_leq, lambda b: total(b) <= bound),
+                    ("geq", Encoder.assert_pb_geq, lambda b: total(b) >= bound),
+                    ("eq", Encoder.assert_pb_eq, lambda b: total(b) == bound)):
+                check_against_spec(self, lambda e, xs: constrain(e, ws, xs, bound), n, spec,
+                                   f"{name} {ws} {bound}")
+
+    def test_and_and_or_of_nothing(self):
+        for op, value in (("and", True), ("or", False)):
+            for polarity in (0, 1, -1):
+                with self.subTest(op=op, polarity=polarity):
+                    f = CNF()
+                    enc = Encoder(f)
+                    out = enc.tseitin((op,), polarity)
+                    s = Solver(f.nvars)
+                    self.assertTrue(s.add_cnf(f))
+                    self.assertEqual(s.solve([out]), value)
+                    self.assertEqual(s.solve([neg(out)]), not value)
+
+    def test_what_makes_no_sense_is_refused(self):
+        f = CNF(3)
+        enc = Encoder(f)
+        for name, use in {
+            "at most one": lambda: enc.at_most_one([0, 2], "nope"),
+            "exactly one": lambda: enc.exactly_one([0, 2], "nope"),
+            "at most k": lambda: enc.at_most_k([0, 2, 4], 1, "nope"),
+            "at least k": lambda: enc.at_least_k([0, 2, 4], 2, "nope"),
+            "operator": lambda: enc.tseitin(("nand", 0, 2)),
+            "weights": lambda: enc.pb_leq([1], [0, 2], 1),
+        }.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                use()
+
+
 class TestNegativeK(unittest.TestCase):
     """A sum of booleans is never negative. `at_most_k` took k < 0 for k = 0 and
     forced everything false, which answered SAT, though `amk_sequential` and
@@ -1378,6 +1443,25 @@ class TestDomainsAreSets(unittest.TestCase):
         m.all_different([x, y])
         got = sorted((s[x], s[y]) for s in m.solutions(project=[x, y]))
         self.assertEqual(got, [(1, 2), (2, 1)])
+
+
+class TestOptimiserReportsProgress(unittest.TestCase):
+    def test_every_improvement_then_the_optimum(self):
+        for minimise in (True, False):
+            for assumption_based in (True, False):
+                with self.subTest(minimise=minimise, assumption_based=assumption_based):
+                    s = Solver(6)
+                    at_most_k(s, [2 * v for v in range(6)], 4)
+                    at_least_k(s, [2 * v for v in range(6)], 2)
+                    seen = []
+                    best = optimise(s, [2 * v for v in range(6)], minimise=minimise,
+                                    assumption_based=assumption_based,
+                                    on_improve=lambda n, model: seen.append((n, sum(model[:6]))))
+                    self.assertEqual(best[0], 2 if minimise else 4)
+                    self.assertEqual(seen[-1][0], best[0])
+                    self.assertEqual([n for n, _ in seen], [count for _, count in seen])
+                    values = [n for n, _ in seen]
+                    self.assertEqual(values, sorted(set(values), reverse=minimise))
 
 
 class TestOptimiserNoSoftLiterals(unittest.TestCase):
