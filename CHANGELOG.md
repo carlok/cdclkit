@@ -10,7 +10,7 @@ that covers and what it does not.
 ## [0.2.2] — 2026-12-28
 
 Combining comparisons of an `IntVar` no longer gives wrong answers, and neither
-does a constraint over a variable that an earlier one took for itself. Two
+does a constraint over a variable that an earlier one took for itself. Three
 command-line flags that were accepted and then ignored now take effect, and the
 release workflow can no longer publish half a release. The `[native]` extra pins
 `cdclkit-native` 0.2.2.
@@ -56,6 +56,8 @@ release workflow can no longer publish half a release. The `[native]` extra pins
   `solve_adaptive` takes `prep_rounds` (default 3), and the CLI passes it on. A
   negative count raises `ValueError`. Before, the native engine raised
   `OverflowError` and Python silently ran no rounds.
+- **`cdclkit solve --self-check` ignored `--proof`**, in every release so far. It
+  checked the proof, wrote no file and did not say so. It now does both.
 - **`cdclkit opt --maximise` printed its progress backwards**: "improved to" 4, 3, 2
   and 1, then "optimum: 3". The optimum was right. `optimise(minimise=False)` passed
   `on_improve` the number of false soft literals, and now passes the number it

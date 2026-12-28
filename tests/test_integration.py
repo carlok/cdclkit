@@ -80,6 +80,27 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(code, EXIT_UNSAT)
         self.assertIn("s VERIFIED", out)
 
+    def test_a_proof_file_is_written_with_a_self_check_too(self):
+        """--self-check kept the proof in memory, and --proof was forgotten."""
+        def solve(name, *flags):
+            path = os.path.join(self.tmp, name)
+            code, out = run_cli("solve", self.php, "--proof", path, "--no-model", *flags)
+            self.assertEqual(code, EXIT_UNSAT)
+            self.assertIn(f"c proof written to {path}", out)
+            with open(path, encoding="ascii") as fh:
+                return path, fh.read(), out
+
+        for i, route in enumerate(((), ("--preprocess",), ("--adaptive",))):
+            with self.subTest(route=route):
+                _, alone, _ = solve(f"alone{i}.drat", *route)
+                _, both, out = solve(f"both{i}.drat", "--self-check", *route)
+                self.assertIn("s VERIFIED", out)
+                self.assertEqual(both, alone)
+        with self.subTest(route="-j 2"):    # whichever worker wins
+            path, _, out = solve("both-j.drat", "--self-check", "-j", "2")
+            self.assertIn("s VERIFIED", out)
+            self.assertEqual(run_cli("check", self.php, path)[0], EXIT_UNSAT)
+
     def test_checker_rejects_a_corrupted_proof_file(self):
         proof = os.path.join(self.tmp, "php2.drat")
         run_cli("solve", self.php, "--proof", proof, "--no-model")
