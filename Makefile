@@ -137,11 +137,12 @@ dist: venv
 # dratify comes from PyPI first, because dist/ holds only this repository's
 # wheels and the --no-index install could not resolve it. That install still
 # takes both cdclkit wheels from dist/ alone, so the native pin is enforced
-# against what was just built.
+# against what was just built. The version is read from the file: importing the
+# checkout needs dratify in $(PYTHON), which nothing else here asks for.
 smoke: dist
 	rm -rf .smoke && $(PYTHON) -m venv .smoke
 	.smoke/bin/pip install -q dratify
-	.smoke/bin/pip install -q "cdclkit[native]==$$($(PYTHON) -c 'import cdclkit; print(cdclkit.__version__)')" \
+	.smoke/bin/pip install -q "cdclkit[native]==$$(sed -n 's/^__version__ = "\(.*\)"$$/\1/p' cdclkit/__init__.py)" \
 		--find-links dist --no-index
 	@echo "c installed:" && .smoke/bin/pip list --format=freeze | grep -E 'cdclkit|dratify'
 	cd / && $(CURDIR)/.smoke/bin/cdclkit --version
