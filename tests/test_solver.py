@@ -278,6 +278,14 @@ class TestSignedLiterals(unittest.TestCase):
         self.assertFalse(s.broken)
         self.assertTrue(s.solve([mk_lit(2)]))
 
+    def test_no_assumption_saves_a_refuted_formula(self):
+        """A refuted solver drops a clause unread, so it never saw variable 5."""
+        s = Solver()
+        for clause in ([mk_lit(0)], [neg(mk_lit(0))], [mk_lit(5), mk_lit(6)]):
+            s.add_clause(clause)
+        self.assertIs(s.solve([mk_lit(5)]), False)
+        self.assertEqual(s.conflict, [])
+
 
 class TestIncremental(unittest.TestCase):
     def test_adding_clauses_between_solves(self):

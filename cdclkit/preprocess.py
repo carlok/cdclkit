@@ -142,6 +142,7 @@ class Preprocessor:
         subsumption_limit: int = 2_000_000,
     ) -> None:
         self.orig_nvars = formula.nvars
+        self._names = dict(getattr(formula, "_names", {}))  # and who took what, see encodings.py
         self.proof = proof
         self.max_resolvent_len = max_resolvent_len
         self.elim_growth = elim_growth
@@ -443,6 +444,7 @@ class Preprocessor:
 
     def to_cnf(self) -> CNF:
         out = CNF(self.orig_nvars)
+        out._names.update(self._names)
         if self.unsat:
             out.add([])
             return out

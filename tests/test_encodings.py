@@ -15,9 +15,13 @@ the whole input space.
 
 from __future__ import annotations
 
+import copy
 import itertools
+import pickle
 import random
+import sys
 import unittest
+from unittest import mock
 
 from tests.util import fuzz_cases, fuzz_seed
 
@@ -25,7 +29,8 @@ from dratify.cnf import CNF
 from cdclkit import native
 from cdclkit.encodings import (Encoder, Optimiser, Totalizer, at_least_k, at_least_one,
                                at_most_k, at_most_one, exactly_k, exactly_one, optimise)
-from cdclkit.model import BoolVar
+from cdclkit.model import BoolVar, Model
+from cdclkit.preprocess import Preprocessor, preprocess
 from dratify.lits import mk_lit, neg
 from cdclkit.solver import Solver
 
@@ -46,6 +51,23 @@ def check_against_spec(test, build, n, spec, label=""):
         got = bool(ok and s.solve(assumptions))
         test.assertEqual(got, spec(bits), f"{label} n={n} bits={bits}")
     return f
+
+
+def _steps(work, *args):
+    """How many lines of Python that runs, a loop on one line once for each turn."""
+    steps, before = 0, sys.gettrace()
+
+    def count(frame, event, arg):
+        nonlocal steps
+        steps += 1
+        return count
+
+    sys.settrace(count)
+    try:
+        work(*args)
+    finally:
+        sys.settrace(before)
+    return steps
 
 
 class TestAtMostOne(unittest.TestCase):
@@ -991,15 +1013,19 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
 
     #: constraints over four literals that take variables of their own
     TAKERS = {
-        "binary": lambda t, xs: Encoder(t).at_most_one(xs, "binary"),
-        "commander": lambda t, xs: Encoder(t).at_most_one(xs, "commander"),
-        "sequential": lambda t, xs: Encoder(t).at_most_k(xs, 2, "sequential"),
-        "totalizer": lambda t, xs: Encoder(t).at_most_k(xs, 2, "totalizer"),
-        "free function": lambda t, xs: exactly_k(t, xs, 2),
-        "pseudo-boolean": lambda t, xs: Encoder(t).assert_pb_leq([3, 2, 2, 1], xs, 4),
-        "parity": lambda t, xs: Encoder(t).xor_chain(xs),
-        "tree": lambda t, xs: Encoder(t).assert_expr(
+        "binary": lambda e, xs: e.at_most_one(xs, "binary"),
+        "commander": lambda e, xs: e.at_most_one(xs, "commander"),
+        "sequential": lambda e, xs: e.at_most_k(xs, 2, "sequential"),
+        "totalizer": lambda e, xs: e.at_most_k(xs, 2, "totalizer"),
+        "free function": lambda e, xs: exactly_k(e, xs, 2),
+        "pseudo-boolean": lambda e, xs: e.assert_pb_leq([3, 2, 2, 1], xs, 4),
+        "parity": lambda e, xs: e.xor_chain(xs),
+        "tree": lambda e, xs: e.assert_expr(
             ("or", ("and", xs[0], xs[1]), ("xor", xs[2], xs[3]))),
+        "or under and": lambda e, xs: e.assert_expr(
+            ("or", xs[0], ("and", xs[1], ("or", xs[2], xs[3])))),
+        "tree under xor": lambda e, xs: e.assert_expr(
+            ("xor", ("and", xs[0], xs[1]), ("ite", xs[2], xs[3], xs[0]))),
     }
 
     #: anything that takes a literal from its caller
@@ -1012,7 +1038,10 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
         "or_gate": lambda e, x, y: e.or_gate([y, x]),
         "xor_gate": lambda e, x, y: e.xor_gate(y, x),
         "ite": lambda e, x, y: e.ite(y, x, y),
-        "out": lambda e, x, y: e.and_gate([y], out=x),
+        "and_gate out": lambda e, x, y: e.and_gate([y], out=x),
+        "or_gate out": lambda e, x, y: e.or_gate([y], out=x),
+        "xor_gate out": lambda e, x, y: e.xor_gate(y, 0, out=x),
+        "ite out": lambda e, x, y: e.ite(0, y, 2, out=x),
         "xor_chain": lambda e, x, y: e.xor_chain([y, x]),
         "tseitin": lambda e, x, y: e.tseitin(("and", y, ("not", x))),
         "assert_expr": lambda e, x, y: e.assert_expr(("and", y, ("or", x, y))),
@@ -1033,24 +1062,479 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
         "totalizer": lambda e, x, y: Totalizer(e, [y, x]),
     }
 
+    LOW, HIGH = [mk_lit(i) for i in range(4)], [mk_lit(i) for i in range(4, 8)]
+
+    class Tight:
+        """Neither a formula nor a solver, and with no room for a record."""
+
+        __slots__ = ("nvars", "clauses")
+
+        def __init__(self, nvars):
+            self.nvars, self.clauses = nvars, []
+
+        def new_var(self):
+            self.nvars += 1
+            return self.nvars - 1
+
+        def add(self, lits):
+            self.clauses.append(tuple(lits))
+
+    class Sink(Tight):
+        """The same, but a class like any other."""
+
+    class Formula(CNF):
+        """One that an encoder takes for a solver."""
+
+        def add_clause(self, lits):
+            return self.add(lits)
+
+    @staticmethod
+    def _solutions(solver, nvars):
+        return {tuple(m[:nvars]) for m in solver.enumerate_models()}
+
+    def _taken_from(self, target, first=4):
+        """Every variable of the target from there on is refused by its next encoder."""
+        self.assertGreater(target.nvars, first)
+        for v in range(first, target.nvars):
+            with self.assertRaisesRegex(ValueError, "new_var"):
+                Encoder(target).add([mk_lit(v)])
+
     def _refused_by_the_next_encoder(self, sink):
         for name, take in self.TAKERS.items():
             with self.subTest(name, sink=sink):
                 target = sink(0)
-                take(target, [mk_lit(i) for i in range(4)])
-                self.assertGreater(target.nvars, 4)
-                for v in range(4, target.nvars):
-                    with self.assertRaisesRegex(ValueError, "new_var"):
-                        Encoder(target).add([mk_lit(v)])
+                take(Encoder(target), self.LOW)
+                self._taken_from(target)
 
     def test_it_is_refused_whoever_took_it(self):
-        self._refused_by_the_next_encoder(CNF)
-        self._refused_by_the_next_encoder(Solver)
+        for sink in (CNF, Solver, self.Sink, self.Formula):
+            self._refused_by_the_next_encoder(sink)
+
+    def test_it_is_refused_on_a_sink_with_no_room_for_a_record(self):
+        """By the encoder that took it. The next one cannot know."""
+        enc = Encoder(self.Tight(0))
+        enc.at_most_k(self.LOW, 2)
+        with self.assertRaisesRegex(ValueError, "new_var"):
+            enc.add([mk_lit(4)])
 
     @unittest.skipUnless(native.available(), "native engine not built")
     def test_it_is_refused_on_a_native_solver_too(self):
         """Which had nowhere to keep the names, so an encoder knew only its own."""
         self._refused_by_the_next_encoder(native.require().Solver)
+
+    def test_it_is_refused_once_the_formula_is_in_a_solver(self):
+        """The solver has the formula's variables, so it has to know whose they are."""
+        for name, take in self.TAKERS.items():
+            with self.subTest(name):
+                f = CNF()
+                take(Encoder(f), [mk_lit(i) for i in range(4)])
+                s = Solver()
+                s.add_cnf(f)
+                self._taken_from(s)
+                Encoder(s).add([mk_lit(3)])
+
+    def test_it_is_refused_in_a_copy(self):
+        """Or in what the preprocessor makes of the formula, which numbers them alike."""
+        for formula in (CNF, self.Formula):
+            f = formula()
+            at_most_k(f, self.LOW, 2)
+            f.set_name(0, "a")
+            for copy in (CNF.copy, lambda f: Preprocessor(f).run(), lambda f: preprocess(f)[0]):
+                with self.subTest(formula.__name__):
+                    g = copy(f)
+                    self._taken_from(g)
+                    self.assertEqual((g.name(0), g.name(1)), ("a", "x1"))
+
+    def test_it_is_refused_after_its_clauses_moved_to_a_solver(self):
+        """A formula can be a buffer: filled, loaded, emptied, filled again. No clause
+        in it is then about the variable, but one in the solver is."""
+        f, s = CNF(), Solver()
+        at_most_k(f, self.LOW, 2)
+        s.add_cnf(f)
+        f.clauses.clear()
+        self._taken_from(f)
+
+    def test_it_is_refused_whatever_its_name(self):
+        """A name belongs to the caller, and says nothing about the variable."""
+        f = CNF(4)
+        enc = Encoder(f)
+        enc.at_most_k(self.LOW, 2)
+        self.assertEqual(f.name(5), "x5")
+        for v in range(4, f.nvars):
+            f.set_name(v, f"y{v}")
+        self._taken_from(f)
+        self.assertEqual(f.name(5), "y5")
+        self.assertEqual(f.name(enc.true_lit >> 1), "__true")
+
+    def test_the_way_back_is_a_copy(self):
+        """Cut back by hand, a formula still says that the numbers are taken."""
+        f = CNF(4)
+        at_most_k(f, self.LOW, 2)
+        saved = f.copy()
+        at_least_k(f, self.LOW, 2)
+        new = mk_lit(saved.new_var())
+        self.assertLess(new >> 1, f.nvars)
+        exactly_k(saved, [*self.LOW, new], 3)
+        s = Solver()
+        s.add_cnf(saved)
+        self.assertEqual({(*m[:4], m[new >> 1]) for m in s.enumerate_models()},
+                         {bits for bits in itertools.product((False, True), repeat=5)
+                          if sum(bits[:4]) == 2 and bits[4]})
+
+    def test_a_number_taken_twice_is_two_variables(self):
+        """The formula was cut back by hand, and a counter took what a gate had."""
+        f, s = CNF(4), Solver()
+        both = Encoder(f).and_gate(self.LOW[:2])
+        s.add_cnf(f)
+        f.nvars = 4
+        f.clauses.clear()
+        at_most_k(f, self.LOW, 2)
+        with self.assertRaisesRegex(ValueError, "not the same one"):
+            s.add_cnf(f)
+        with self.assertRaisesRegex(ValueError, "new_var"):
+            Encoder(f).add([both])
+
+    def test_a_number_taken_twice_is_two_variables_whoever_takes_it(self):
+        """The same encoder again, or another and then that one, or nobody."""
+        def gate(enc):
+            enc.assert_expr(("or", ("and", *self.LOW[1:3]), self.LOW[0]))
+
+        again = {
+            "the same": lambda f, enc: (gate(enc), gate(enc)),
+            "another": lambda f, enc: (gate(Encoder(f)), gate(Encoder(f))),
+            "both": lambda f, enc: (gate(Encoder(f)), gate(enc)),
+            "the other way round": lambda f, enc: (gate(enc), gate(Encoder(f))),
+            "one of them": lambda f, enc: (gate(Encoder(f)), f.new_var()),
+        }
+        for name, take in again.items():
+            with self.subTest(name):
+                f = CNF(4)
+                enc = Encoder(f)
+                enc.assert_expr(("or", ("and", *self.LOW[:2]), ("and", *self.LOW[2:])))
+                before = f.copy()
+                f.nvars = 4
+                f.clauses.clear()
+                take(f, enc)
+                self.assertEqual(f.nvars, 6)
+                emptied = f.copy()
+                emptied.clauses.clear()
+                for first, second in ((before, f), (f, before), (before, emptied)):
+                    s = Solver()
+                    s.add_cnf(first)
+                    with self.assertRaisesRegex(ValueError, "not the same one"):
+                        s.add_cnf(second)
+
+    def test_a_gate_from_before_the_cut_can_still_be_handed_out(self):
+        """By an encoder that took a number again since then."""
+        a, b, c, d = self.LOW
+        f = CNF(4)
+        enc = Encoder(f)
+        enc.assert_expr(("or", ("xor", a, b), ("xor", c, d)))
+        f.nvars = 5
+        f.clauses[:] = [clause for clause in f.clauses if max(clause) < 2 * f.nvars]
+        enc.and_gate([a, c])
+        gate = enc.xor_gate(a, b)
+        self.assertEqual((gate, f.nvars), (mk_lit(4), 6))
+        enc.add([gate])
+        s = Solver()
+        s.add_cnf(f)
+        self.assertEqual(len(self._solutions(s, 4)), 8)
+
+    def test_two_names_do_not_make_two_variables(self):
+        s = Solver()
+        for name in ("a", "b", ""):
+            f = CNF(1)
+            f.set_name(0, name)
+            s.add_cnf(f)
+            s.add_cnf(f.copy())
+
+    def test_a_solver_has_no_record_past_the_end_of_the_formula(self):
+        f = CNF(4)
+        at_most_k(f, self.LOW, 2)
+        f.nvars = 4
+        f.clauses.clear()
+        s = Solver()
+        s.add_cnf(f)
+        Encoder(s).add([mk_lit(s.new_var())])
+
+    def test_a_formula_can_go_into_a_solver_again(self):
+        """Longer than before, or as a copy: what it took is still the same variable."""
+        f, s = CNF(8), Solver()
+        at_most_k(f, self.LOW, 2)
+        s.add_cnf(f)
+        s.add_cnf(f.copy())
+        at_most_k(f, self.HIGH, 2)
+        s.add_cnf(f)
+        self._taken_from(s, 8)
+        self.assertEqual(len(self._solutions(s, 8)), 121)
+
+    def test_a_deep_copy_is_about_the_same_variables(self):
+        """Of a solver or a formula. Its records were copied too, and so looked like
+        those of another constraint: a copy of a solver refused the formula it had
+        loaded, even when all that was in there was a clause over declared variables."""
+        def grown(f):
+            at_most_k(f, self.HIGH, 2)
+            return f
+
+        def emptied(f):
+            f.clauses.clear()
+            return f
+
+        def with_a_clause(f):
+            emptied(f).add(self.HIGH[:1])
+            return f
+
+        for name, go_on, right in (
+                ("again", lambda f: f, 176), ("a longer one", grown, 121),
+                ("a buffer", lambda f: grown(emptied(f)), 121),
+                ("a buffer without a counter", with_a_clause, 88)):
+            with self.subTest(name):
+                f, s = CNF(8), Solver()
+                at_most_k(f, self.LOW, 2)
+                s.add_cnf(f)
+                t = copy.deepcopy(s)
+                go_on(f)
+                for solver in (s, t):
+                    solver.add_cnf(f)
+                    self.assertEqual(len(self._solutions(solver, 8)), right)
+        f, s = CNF(8), Solver()
+        at_most_k(f, self.LOW, 2)
+        s.add_cnf(f)
+        s.add_cnf(grown(copy.deepcopy(f)))
+        self.assertEqual(len(self._solutions(s, 8)), 121)
+
+    def test_what_a_copy_of_an_encoder_takes_is_its_own(self):
+        """It goes on with a formula of its own, where the next number is the same. Also
+        when a subclass says how it is copied, and knows nothing of what is kept here."""
+        class OwnState(Encoder):
+            def __setstate__(self, state):
+                self.__dict__.update(state)
+
+        class OwnDeepcopy(Encoder):
+            def __deepcopy__(self, memo):
+                new = memo[id(self)] = object.__new__(type(self))
+                for name, value in self.__dict__.items():
+                    setattr(new, name, copy.deepcopy(value, memo))
+                return new
+
+        for name, cls, dup in (("deepcopy", Encoder, copy.deepcopy),
+                               ("pickle", Encoder, lambda x: pickle.loads(pickle.dumps(x))),
+                               ("own __setstate__", OwnState, copy.deepcopy),
+                               ("own __deepcopy__", OwnDeepcopy, copy.deepcopy)):
+            enc, s = cls(CNF(8)), Solver()
+            enc.at_most_k(self.LOW[:2], 1, "totalizer")
+            other = dup(enc)
+            enc.at_most_k(self.LOW, 2)
+            other.at_most_k(self.HIGH, 2)
+            s.add_cnf(enc.formula)
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "not the same one"):
+                s.add_cnf(other.formula)
+
+    def test_a_copy_of_an_encoder_has_all_of_it(self):
+        """In the slots of a subclass too."""
+        class Slotted(Encoder):
+            __slots__ = ("tag",)
+
+        enc = Slotted(CNF(4))
+        enc.tag, enc.note = "in a slot", ["not in a slot"]
+        both = enc.and_gate(self.LOW[:2])
+        for dup in (copy.copy, copy.deepcopy):
+            other = dup(enc)
+            self.assertEqual((other.tag, other.note, other.n_aux), (enc.tag, enc.note, 1))
+            self.assertEqual(other.and_gate(self.LOW[:2]), both)
+
+    def test_a_pickled_formula_needs_only_dratify(self):
+        """`CNF` is a class of dratify, and may be sent to where cdclkit is not. What is
+        taken in it stays so, and what was handed out too."""
+        f = CNF(4)
+        enc = Encoder(f)
+        both = enc.and_gate(self.LOW[:2])
+        enc.at_most_k(self.LOW, 2)
+        self.assertNotIn(b"cdclkit", pickle.dumps(f))
+        g = pickle.loads(pickle.dumps(f))
+        self.assertEqual((g.nvars, g.clauses), (f.nvars, f.clauses))
+        Encoder(g).add([both])
+        self._taken_from(g, 5)
+
+    def test_a_pickled_formula_is_another_build(self):
+        """Nothing in it says whether its variables are still those of the original."""
+        f = CNF(4)
+        at_most_k(f, self.LOW, 2)
+        g = pickle.loads(pickle.dumps(f))
+        for name, first, second in (("the original", f, g), ("a deep copy", g, copy.deepcopy(g))):
+            s = Solver()
+            s.add_cnf(first)
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "not the same one"):
+                s.add_cnf(second)
+        s = Solver()
+        for same in (g, g, g.copy()):
+            s.add_cnf(same)
+        self.assertEqual(len(self._solutions(s, 4)), 11)
+
+    def test_a_refused_formula_leaves_no_record(self):
+        s = Solver(8)
+        s.add_clause(self.HIGH[:1])
+        f = CNF()
+        at_most_k(f, self.LOW, 2)
+        with self.assertRaisesRegex(ValueError, "not the same one"):
+            s.add_cnf(f)
+        at_most_k(s, self.HIGH, 2)
+        self.assertEqual(len(self._solutions(s, 8)), 16 * 4)
+
+    def test_one_solver_two_owners(self):
+        """Each formula takes the numbers after its own last one, so two of them take
+        the same, and so do a formula and the encoder of the solver it is in. The one
+        variable then belonged to two constraints: 67 solutions where 121 are right."""
+        def counter(target, xs):
+            at_most_k(target, xs, 2)
+            return target
+
+        def clause(f, lits):
+            f.add(lits)
+            return f
+
+        def gate(xs):
+            f = CNF(8)
+            return clause(f, [Encoder(f).and_gate(xs)])
+
+        def counter_and_gate(target):
+            enc = Encoder(target)
+            enc.at_most_k(self.LOW, 2)
+            enc.and_gate(self.LOW[:2])
+            return target
+
+        def second_of_two(s):
+            """A number that only the second formula took."""
+            for xs in (self.LOW, self.HIGH):
+                s.add_cnf(counter(CNF(max(s.nvars, 8)), xs))
+            return clause(CNF(), [mk_lit(s.nvars - 1)])
+
+        def grown(s):
+            f = counter(CNF(8), self.LOW)
+            s.add_cnf(f)
+            counter(s, self.HIGH)
+            return f
+
+        def after_another(s):
+            """The solver has looked at its clauses, for a formula that was all right."""
+            s.add_clause([mk_lit(39), self.HIGH[2]])
+            s.add_cnf(counter(CNF(20), self.LOW))
+            return counter(CNF(), self.LOW)
+
+        def a_copy_that_went_on(s):
+            f = counter(CNF(8), self.LOW)
+            g = f.copy()
+            s.add_cnf(counter(f, self.HIGH))
+            return counter(g, self.HIGH[:3])
+
+        def with_a_new_variable(s):
+            f = grown(s)
+            return clause(f, [mk_lit(f.new_var())])
+
+        cases = {
+            "two counters": lambda s: (s.add_cnf(counter(CNF(8), self.LOW)),
+                                       counter(CNF(8), self.HIGH)),
+            "two gates": lambda s: (s.add_cnf(gate(self.LOW)), gate(self.HIGH)),
+            "a formula that grew": lambda s: (None, counter(grown(s), self.LOW)),
+            "by a variable": lambda s: (None, with_a_new_variable(s)),
+            "a copy that went on": lambda s: (None, a_copy_that_went_on(s)),
+            "taken here": lambda s: (counter(s, self.LOW), clause(CNF(), self.HIGH)),
+            "taken there": lambda s: (s.add_clause(self.HIGH), counter(CNF(), self.LOW)),
+            "a fact here": lambda s: (s.add_clause(self.HIGH[1:2]), counter(CNF(), self.LOW)),
+            "last in a clause here": lambda s: (s.add_clause([*self.LOW, self.HIGH[0]]),
+                                                counter(CNF(), self.LOW)),
+            "last in a clause there": lambda s: (counter(s, self.LOW),
+                                                 clause(CNF(), [*self.LOW, self.HIGH[0]])),
+            "next to a gate here": lambda s: (counter_and_gate(s), clause(CNF(), self.HIGH[:1])),
+            "next to a gate there": lambda s: (s.add_clause(self.HIGH[:1]),
+                                               counter_and_gate(CNF())),
+            "taken by the second": lambda s: (None, second_of_two(s)),
+            "after another formula": lambda s: (None, after_another(s)),
+        }
+        for name, build in cases.items():
+            with self.subTest(name):
+                s = Solver()
+                _, f = build(s)
+                before = s.nvars, len(s.clauses)
+                with self.assertRaisesRegex(ValueError, "not the same one"):
+                    s.add_cnf(f)
+                self.assertEqual((s.nvars, len(s.clauses)), before)
+
+    def test_one_solver_two_formulas_that_know(self):
+        """The second starts where the solver ends, or names what the first gave out."""
+        f, s = CNF(8), Solver()
+        at_most_k(f, self.LOW, 2)
+        both = Encoder(f).and_gate(self.LOW[:2])
+        s.add_cnf(f)
+        g = CNF(s.nvars)
+        at_most_k(g, self.HIGH, 2)
+        g.add([both])
+        s.add_cnf(g)
+        right = {bits for bits in itertools.product((False, True), repeat=8)
+                 if bits[:4] == (True, True, False, False) and sum(bits[4:]) <= 2}
+        self.assertEqual(self._solutions(s, 8), right)
+        s = Solver(g.nvars)  # with a clause about the gate before the gate is there
+        s.add_clause([both])
+        for formula in (f, g):
+            s.add_cnf(formula)
+        self.assertEqual(self._solutions(s, 8), right)
+
+    def test_many_small_loads_are_linear_work(self):
+        """Each of them went through all that the solver, or the formula, had by then."""
+        def counted(f):
+            at_most_k(f, [mk_lit(f.new_var()) for _ in range(4)], 2)
+            return f
+
+        def one_after_the_other(n):
+            s = Solver()
+            for _ in range(n):
+                s.add_cnf(counted(CNF(s.nvars)))
+
+        def last_one_first(n):
+            formulas = [counted(CNF())]
+            for _ in range(n - 1):
+                formulas.append(counted(CNF(formulas[-1].nvars)))
+            s = Solver()
+            for f in reversed(formulas):
+                s.add_cnf(f)
+
+        def a_buffer(n):
+            f, s = CNF(), Solver()
+            for _ in range(n):
+                counted(f)
+                f.clauses.clear()
+                s.add_cnf(f)
+
+        def a_buffer_with_names(n, f=None):
+            f, s = f or CNF(), Solver()
+            for i in range(n):
+                f.add([mk_lit(f.new_var(f"x{i}"))])
+                s.add_cnf(f)
+                f.clauses.clear()
+
+        def a_buffer_with_a_counter_and_names(n):
+            a_buffer_with_names(n, counted(CNF()))
+
+        def into_a_refuted_solver(n):
+            f, s = CNF(), Solver()
+            s.add_clause([])
+            for _ in range(n):
+                s.add_cnf(counted(f))
+
+        for loads in (one_after_the_other, last_one_first, a_buffer, a_buffer_with_names,
+                      a_buffer_with_a_counter_and_names, into_a_refuted_solver):
+            with self.subTest(loads.__name__):
+                self.assertLess(_steps(loads, 320), 5 * _steps(loads, 80))
+
+    def test_it_can_still_be_named_on_purpose(self):
+        """As in blocking a whole model. The message says how."""
+        s = Solver()
+        at_most_k(s, [mk_lit(i) for i in range(4)], 2)
+        self.assertTrue(s.solve())
+        block = [mk_lit(v, s.model[v]) for v in range(s.nvars)]
+        with self.assertRaisesRegex(ValueError, "straight to the formula"):
+            Encoder(s).add(block)
+        self.assertTrue(s.add_clause(block))
 
     def test_it_is_refused_whoever_asks(self):
         for name, use in self.USERS.items():
@@ -1138,12 +1622,82 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
             enc.tseitin(("and", a, ("or", c, d)), 1), enc.pb_leq([3, 2, 2, 1], [a, b, c, d], 4),
             enc.new_lit(), enc.true_lit, enc.false_lit, *Totalizer(enc, [a, b, c]).outputs,
         ]
+        for bound in (Totalizer.at_most_lit, Totalizer.at_least_lit):
+            given.append(bound(Totalizer(enc, [b, c, d]), 1))
         for l in given:
             Encoder(f).add([l, neg(l), a])
             Encoder(f).at_most_k([l, neg(l), a], 2)
 
+    def test_handing_one_out_leaves_the_others_taken(self):
+        f = CNF()
+        enc = Encoder(f)
+        enc.at_most_k(self.LOW, 2)
+        n = f.nvars
+        both = enc.and_gate(self.LOW[:2])
+        enc.at_most_k(self.LOW, 1)
+        self.assertEqual(both, mk_lit(n))
+        for v in range(4, f.nvars):
+            with self.subTest(v):
+                if v == n:
+                    Encoder(f).add([both])
+                else:
+                    with self.assertRaisesRegex(ValueError, "new_var"):
+                        Encoder(f).add([mk_lit(v)])
+
+    def test_what_nobody_was_handed_stays_taken(self):
+        """The bound that `optimise` assumes, and a tree in a clause of a model."""
+        for n in range(2, 6):
+            for options in ({}, {"minimise": False}, {"assumption_based": False}):
+                with self.subTest(n, **options):
+                    s = Solver(n)
+                    s.add_clause([mk_lit(i) for i in range(n)])
+                    s.add_clause([neg(mk_lit(i)) for i in range(n)])
+                    optimise(s, [mk_lit(i) for i in range(n)], **options)
+                    self._taken_from(s, n)
+        m = Model()
+        a, b, c = (m.bool_var() for _ in range(3))
+        m.add_clause([a & b, c])
+        self._taken_from(m.cnf, 3)
+
+    def test_a_clause_of_a_model_names_its_variables_first(self):
+        """The tree in it took the number that the clause went on to name."""
+        m = Model()
+        a, b = m.bool_var(), m.bool_var()
+        m.add_clause([a & b, mk_lit(2)])
+        s = Solver()
+        s.add_cnf(m.cnf)
+        self.assertEqual({x[:3] for x in self._solutions(s, 3)},
+                         {x for x in itertools.product((False, True), repeat=3)
+                          if x[0] and x[1] or x[2]})
+
+    def test_what_is_handed_out_later_is_the_callers_everywhere(self):
+        """In a copy of the formula too, and in a solver that it went into before."""
+        a, b, c, d = self.LOW
+        later = {
+            "a gate": lambda e, t: e.and_gate([a, b]),
+            "a parity": lambda e, t: e.xor_gate(c, d),
+            "a bound": lambda e, t: t.at_most_lit(1),
+            "an output": lambda e, t: t.outputs[2],
+            "the constant": lambda e, t: e.true_lit,
+        }
+        for name, hand_out in later.items():
+            for how in ("a copy", "a solver"):
+                with self.subTest(name, how=how):
+                    f = CNF(4)
+                    enc = Encoder(f)
+                    enc.assert_expr(("iff", ("and", a, b), ("xor", c, d)))
+                    enc.assert_expr(("or", True, a))
+                    t = Totalizer(enc, self.LOW)
+                    place = f.copy()
+                    if how == "a solver":
+                        place = Solver()
+                        place.add_cnf(f)
+                    self._taken_from(place)
+                    Encoder(place).add([hand_out(enc, t)])
+
     def test_any_sequence_is_right_or_refused(self):
-        """Never quietly wrong, and never refused once the inputs are declared."""
+        """Never quietly wrong, and never refused once the inputs are declared. The
+        formula can move into a solver between two constraints."""
         base = fuzz_seed(20261229)
         refused = 0
         for i in range(fuzz_cases(120)):
@@ -1154,8 +1708,12 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
                     if declared:
                         f.new_vars(n)
                     named, holds = set(), []
+                    moves = rng.randrange(4)  # before that constraint, or after all three
                     try:
-                        for _ in range(3):
+                        for step in range(3):
+                            if step == moves:
+                                formula, f = f, Solver()
+                                f.add_cnf(formula)
                             vs, meaning = self._constrain(rng, f, n)
                             named.update(vs)
                             holds.append(meaning)
@@ -1164,8 +1722,11 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
                         self.assertFalse(declared)
                         refused += 1
                         continue
-                    s = Solver(max(n, f.nvars))
-                    ok = s.add_cnf(f)
+                    s = f
+                    if isinstance(f, CNF):
+                        s = Solver()
+                        s.add_cnf(f)
+                    ok = s.ok
                     for bits in itertools.product((0, 1), repeat=n):
                         # any other variable was never this program's to assume
                         got = bool(ok and s.solve([mk_lit(v, not bits[v]) for v in named]))
@@ -1174,7 +1735,7 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
 
     @staticmethod
     def _constrain(rng, f, n):
-        """Constrain some of the first n variables; returns which, and the meaning."""
+        """Constrain some of the first n variables: which it named, and the meaning."""
         vs = rng.sample(range(n), rng.randint(2, 4))
         xs = [mk_lit(v) for v in vs]
         k = rng.randint(0, len(vs))
@@ -1196,7 +1757,8 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
             Encoder(f).xor_chain(xs)
             return vs, lambda b: sum(b[v] for v in vs) % 2 == 1
         Encoder(f).assert_expr(("or", ("and", xs[0], xs[1]), neg(xs[-1])))
-        return vs, lambda b: (b[vs[0]] and b[vs[1]]) or not b[vs[-1]]
+        return ((vs[0], vs[1], vs[-1]),
+                lambda b: (b[vs[0]] and b[vs[1]]) or not b[vs[-1]])
 
 
 class TestAGivenOutput(unittest.TestCase):
@@ -1234,6 +1796,340 @@ class TestAGivenOutput(unittest.TestCase):
                                          *[value(l, bits) for l in inputs])}
                             self.assertEqual((returned, got), (out, right),
                                              f"{name}({inputs}, out={out})")
+
+
+class TestASubclassSeesEveryClause(unittest.TestCase):
+    """`Encoder.add` is where to put a guard on a constraint, say, so that it holds only
+    while a literal does. Every clause of every encoding has always gone through it."""
+
+    GUARD = mk_lit(9)
+
+    def _guarded(self, guard=GUARD, nvars=10):
+        """The ways to do it, each with an encoder on a formula of its own. All but the
+        first two change one that was in use without a guard."""
+        plain = Encoder.add
+
+        def used():
+            enc = Encoder(CNF(nvars))
+            enc.at_most_k([], 0)
+            return enc
+
+        class Guarded(Encoder):
+            def add(self, lits):
+                super().add([*lits, guard])
+
+        class Later(Encoder):
+            pass
+
+        def in_place(enc, lits):
+            lits.append(guard)
+            plain(enc, lits)
+
+        yield "subclass", Guarded(CNF(nvars))
+        enc = Encoder(CNF(nvars))
+        enc.add = lambda lits: plain(enc, (l for l in (*lits, guard)))
+        yield "instance", enc
+        other = used()
+        other.add = lambda lits: in_place(other, lits)
+        yield "instance, in place", other
+        later = Later(CNF(nvars))
+        later.at_most_k([], 0)
+        Later.add = in_place
+        yield "subclass, in place", later
+        patched = used()
+        with mock.patch.object(Encoder, "add", in_place):
+            yield "Encoder itself", patched
+
+    def test_every_clause_gets_the_guard(self):
+        cases = TestAVariableAlreadyTaken
+        uses = {name: (lambda e, use=use: use(e, mk_lit(4), mk_lit(0)))
+                for name, use in cases.USERS.items()}
+        takes = {name: (lambda e, take=take: take(e, [mk_lit(i) for i in range(4)]))
+                 for name, take in cases.TAKERS.items()}
+        decided = {
+            "true_lit": lambda e: e.true_lit,
+            "never both": lambda e: e.and_gate([0, 1], out=4),
+            "either way": lambda e: e.ite(0, 2, 2, out=4),
+            "odd, of none": lambda e: e.xor_chain([]),
+            "odd, of one": lambda e: e.xor_chain([0]),
+            "even, of one": lambda e: e.xor_chain([0], False),
+            "a sum below zero": lambda e: e.assert_pb_leq([1, 1], [0, 2], -1),
+            "no more than none": lambda e: e.amk_sequential([0, 2], 0),
+            "fewer than none of them": lambda e: e.amk_sequential([0, 2], -1),
+        }
+        for name, build in {**uses, **takes, **decided}.items():
+            for how, enc in self._guarded():
+                with self.subTest(name, how=how):
+                    build(enc)
+                    for clause in enc.formula.clauses:
+                        self.assertIn(self.GUARD, clause)
+
+    def test_every_clause_is_counted_once(self):
+        none = ("no guard", Encoder(CNF(10)))
+        for how, enc in itertools.chain([none], self._guarded()):
+            with self.subTest(how):
+                enc.at_most_k([mk_lit(i) for i in range(4)], 2)
+                self.assertEqual(enc.n_clauses_emitted, len(enc.formula.clauses))
+
+    def test_a_guard_can_come_when_the_counter_is_there(self):
+        """It is for the bounds alone. They add a clause and are given no literal."""
+        m = Model()
+        t = Totalizer(m.enc, [x.lit for x in m.bool_vars(4)])
+        guard = m.bool_var("guard").lit
+        before, plain = len(m.cnf.clauses), m.enc.add
+        m.enc.add = lambda lits: plain([*lits, guard])
+        for bound in (lambda: t.assert_at_most(2), lambda: t.assert_at_least(1),
+                      lambda: m.add_clause([])):
+            bound()
+        added = m.cnf.clauses[before:]
+        self.assertEqual([clause[-1:] for clause in added], [(guard,)] * 3)
+
+    def test_clauses_can_go_to_another_encoder(self):
+        """`add` of one put in the place of another's. It is a method of this class, so it
+        looks like nothing had changed."""
+        first, second = Encoder(CNF(4)), Encoder(CNF(8))
+        first.add = second.add
+        first.at_least_one([mk_lit(i) for i in range(4)])
+        self.assertEqual((first.formula.clauses, second.formula.clauses), ([], [(0, 2, 4, 6)]))
+
+    def test_a_guarded_constraint_holds_while_the_guard_is_false(self):
+        for how, enc in self._guarded():
+            for method in AMK_METHODS:
+                enc.at_most_k([mk_lit(i) for i in range(4)], 2, method)
+            s = Solver()
+            s.add_cnf(enc.formula)
+            three = [mk_lit(i) for i in range(3)]
+            with self.subTest(how):
+                self.assertTrue(s.solve([*three, self.GUARD]))
+                self.assertFalse(s.solve([*three, neg(self.GUARD)]))
+
+    def test_a_guarded_encoder_still_refuses_a_taken_variable(self):
+        for how, enc in self._guarded():
+            enc.at_most_k([mk_lit(i) for i in range(4)], 2)
+            with self.subTest(how), self.assertRaisesRegex(ValueError, "new_var"):
+                enc.add([mk_lit(10)])
+
+    def test_a_guard_can_be_a_boolvar(self):
+        guard = BoolVar(None, self.GUARD)
+        for take in TestAVariableAlreadyTaken.TAKERS.values():
+            enc = Encoder(CNF(10))
+            plain = enc.add
+            enc.add = lambda lits: plain([*lits, guard])
+            take(enc, [mk_lit(i) for i in range(4)])
+            for clause in enc.formula.clauses:
+                self.assertIn(self.GUARD, clause)
+
+    def test_a_literal_can_become_a_boolvar(self):
+        """A clause that comes back as it went out is not checked, and to find that out
+        must not ask a BoolVar whether it is equal to a number."""
+        class Renamed(Encoder):
+            def add(self, lits):
+                super().add([BoolVar(None, 8) if l == 0 else l for l in lits])
+
+        enc = Renamed(CNF(5))
+        out = enc.and_gate([mk_lit(0), mk_lit(1)])
+        self.assertEqual(enc.formula.clauses[0], (neg(out), 8))
+
+    def test_an_undeclared_guard_is_refused(self):
+        """It is a literal like any other: the counter over `x1` to `x4` took `x5`, and
+        the guard that `x5` was meant to be made half of its clauses void."""
+        for name, take in TestAVariableAlreadyTaken.TAKERS.items():
+            for guard in (mk_lit(4), neg(mk_lit(4))):
+                for how, enc in self._guarded(guard, 0):
+                    with self.subTest(name, guard=guard, how=how):
+                        with self.assertRaisesRegex(ValueError, "new_var"):
+                            take(enc, [mk_lit(i) for i in range(4)])
+
+    def test_a_gate_cannot_be_its_own_guard(self):
+        """Nor its opposite. All three clauses of `x3 = x1 & x2` are about `x3`, which
+        nobody declared: two of them have `~x3` in them already, the third has `x3`."""
+        for guard in (mk_lit(2), neg(mk_lit(2))):
+            for how, enc in self._guarded(guard, 0):
+                with self.subTest(guard, how=how):
+                    with self.assertRaisesRegex(ValueError, "new_var"):
+                        enc.and_gate([mk_lit(0), mk_lit(1)])
+
+    def test_a_guard_can_be_a_gate_of_the_same_encoder(self):
+        """Made while a clause is on its way, and then put on that clause."""
+        a, b = mk_lit(4), mk_lit(5)
+
+        class Guarded(Encoder):
+            inside = False
+
+            def add(self, lits):
+                if self.inside:
+                    return super().add(lits)
+                self.inside = True
+                try:
+                    super().add([*lits, self.and_gate([a, b])])
+                finally:
+                    self.inside = False
+
+        four = [mk_lit(i) for i in range(4)]
+        for method in AMK_METHODS:
+            enc = Guarded(CNF(6))
+            enc.at_most_k(four, 2, method)
+            s = Solver()
+            s.add_cnf(enc.formula)
+            for bits in itertools.product((False, True), repeat=6):
+                with self.subTest(method, bits=bits):
+                    values = [l if x else neg(l) for l, x in zip([*four, a, b], bits)]
+                    self.assertEqual(s.solve(values),
+                                     sum(bits[:4]) <= 2 or bits[4:] == (True, True))
+
+    def test_each_clause_can_get_a_literal_that_says_whether_it_holds(self):
+        """From a gate of the encoder, or written out in clauses that name the opposite
+        of what is in the one that `add` was shown."""
+        class Reified(Encoder):
+            inside = False
+
+            def add(self, lits):
+                if self.inside:
+                    return super().add(lits)
+                self.inside = True
+                try:
+                    each.append(self.holds(lits))
+                finally:
+                    self.inside = False
+
+        class ByOr(Reified):
+            def holds(self, lits):
+                return self.or_gate(lits)
+
+        class ByAnd(Reified):
+            def holds(self, lits):
+                return neg(self.and_gate([neg(l) for l in lits]))
+
+        class ByHand(Reified):
+            def holds(self, lits):
+                s = self.new_lit()
+                self.add([*lits, neg(s)])
+                self.add_all([neg(l), s] for l in lits)
+                return s
+
+        four = [mk_lit(i) for i in range(4)]
+        for reified in (ByOr, ByAnd, ByHand):
+            for method in AMK_METHODS:
+                each: list[int] = []
+                enc = reified(CNF(4))
+                enc.at_most_k(four, 2, method)
+                s = Solver()
+                s.add_cnf(enc.formula)
+                for bits in itertools.product((False, True), repeat=4):
+                    with self.subTest(reified.__name__, method=method, bits=bits):
+                        values = [l if b else neg(l) for l, b in zip(four, bits)]
+                        self.assertTrue(s.solve(values))
+                        self.assertEqual(s.solve(values + each), sum(bits) <= 2)
+
+    def test_a_variable_is_refused_before_a_clause_is_kept(self):
+        """A subclass may write its clauses later, straight to the formula. Then `add` is
+        not there to check them, and `at_least_one` left that to it."""
+        class Later(Encoder):
+            def add(self, lits):
+                kept.append(lits)
+
+        for name, use in TestAVariableAlreadyTaken.USERS.items():
+            if name in ("add", "add_all"):
+                continue  # that is the subclass
+            kept: list[list[int]] = []
+            enc = Later(CNF())
+            enc.at_most_k([mk_lit(i) for i in range(4)], 2)
+            before = len(kept)
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, "new_var"):
+                    use(enc, neg(mk_lit(4)), mk_lit(0))
+                self.assertEqual(len(kept), before)
+
+    def test_a_long_clause_is_linear_work(self):
+        """Each of its literals was looked for in all of it."""
+        class Lit(int):
+            def __eq__(self, other):
+                compared.append(other)
+                return int(self) == other
+
+            __hash__ = int.__hash__
+
+        class Guarded(Encoder):
+            def new_lit(self, name=None):
+                return Lit(super().new_lit(name))
+
+            def add(self, lits):
+                super().add([*lits, 0])
+
+        compared: list[int] = []
+        n = 200
+        pairs = [(mk_lit(2 * i + 1), mk_lit(2 * i + 2)) for i in range(n)]
+        Guarded(CNF(2 * n + 1)).assert_expr(("or", *[("and", *p) for p in pairs]))
+        self.assertLess(len(compared), 10 * n)
+
+    def test_a_long_clause_can_be_split_in_linear_work(self):
+        """All of it was hashed again for each part."""
+        class Lit(int):
+            def __hash__(self):
+                hashed.append(self)
+                return int(self)
+
+            __eq__ = int.__eq__
+
+        class InThrees(Encoder):
+            def new_lit(self, name=None):
+                return Lit(super().new_lit(name))
+
+            def add(self, lits):
+                while len(lits) > 3:
+                    link = mk_lit(self.sink.new_var())
+                    super().add([*lits[:2], link])
+                    lits = [*lits[2:], neg(link)]
+                super().add(lits)
+
+        def work(n):
+            hashed.clear()
+            pairs = [(mk_lit(2 * i), mk_lit(2 * i + 1)) for i in range(n)]
+            InThrees(CNF(2 * n)).assert_expr(("or", *[("and", *p) for p in pairs]))
+            return len(hashed)
+
+        hashed: list[int] = []
+        self.assertLess(work(400), 6 * work(100))
+
+    def test_an_exception_leaves_the_checks_on(self):
+        enc = Encoder(CNF(4))
+
+        def fail(lits):
+            raise OSError("no room")
+
+        enc.add = fail
+        with self.assertRaises(OSError):
+            enc.at_most_k([mk_lit(i) for i in range(4)], 2)
+        del enc.add
+        self.assertGreater(enc.formula.nvars, 4)
+        with self.assertRaisesRegex(ValueError, "new_var"):
+            enc.add([mk_lit(4)])
+
+    def test_every_new_literal_comes_from_new_lit(self):
+        """Without a name. Only the constant has one, and that comes from `new_var`."""
+        class Counting(Encoder):
+            made = constants = 0
+
+            def new_lit(self):
+                self.made += 1
+                return super().new_lit()
+
+            def new_var(self, name=None):
+                self.constants += name == "__true"
+                return super().new_var(name)
+
+        four = [mk_lit(i) for i in range(4)]
+        for name, take in {**TestAVariableAlreadyTaken.TAKERS,
+                           "true_lit": lambda e, xs: e.true_lit,
+                           "a sum that can not be": lambda e, xs: e.assert_pb_leq([1], xs[:1], -1),
+                           "a constant": lambda e, xs: e.assert_expr(("or", xs[0], False)),
+                           }.items():
+            with self.subTest(name):
+                enc = Counting(CNF(4))
+                take(enc, four)
+                self.assertGreater(enc.made + enc.constants, 0)
+                self.assertLess(enc.constants, 2)
+                self.assertEqual(enc.made + enc.constants, enc.formula.nvars - 4)
 
 
 class TestNoInputs(unittest.TestCase):

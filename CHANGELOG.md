@@ -33,10 +33,35 @@ release workflow can no longer publish half a release. The `[native]` extra pins
   far.** `at_most_k` over `x1` to `x4`, on a formula that declares nothing, takes
   `x5` and up for its counter. A second one over the caller's own `x5` to `x8` was
   then about that counter: 19 solutions where 121 are right. 0.2.0 made each
-  constraint safe from its own variables only. Naming a taken variable through an
-  `Encoder` or a free function now raises `ValueError` and says to create variables
-  first, with `new_var`. A program that does so gets the same clauses as before. A
-  clause added straight to the `CNF` or `Solver` is not checked, nor an assumption.
+  constraint safe from its own variables only. Two formulas with a counter each mixed
+  the same way in one `Solver`, since each takes the numbers after its own last one,
+  and so did a formula that grew after `optimise` had run on its solver. An `Encoder`,
+  the free functions and `Solver.add_cnf` now raise `ValueError` there. Create variables
+  first, with `new_var`, and start a second formula for the same solver from
+  `CNF(solver.nvars)`. A program that does gets the same clauses as before, but for the
+  second list below.
+  **Not caught**, for example:
+  - A clause added straight to the `CNF` or `Solver`, an assumption, and the `projection`
+    of `enumerate_models`.
+  - The variable behind a literal that a gate returned, which is the caller's to name.
+  - What was taken in a formula before it was written to a file and read back.
+  - A variable that a `Solver` has and that no clause names yet, when a formula that took
+    its number is loaded. Many programs give a solver all its variables first.
+  - A gate whose clauses were cut off by hand. Its `Encoder` still returns it.
+
+  **Refused although it worked:**
+  - A clause that names a taken variable on purpose, through `Encoder.add` or in a formula
+    of its own: one that blocks a whole model, or a copy of one that is there already. Add
+    it straight to the `Solver`, or to the `CNF` in which the variable was taken.
+    `optimise` over every variable of a solver is refused as well: pass it your own.
+  - A new variable of a formula whose `nvars` and `clauses` were cut back by hand. Go
+    back to a `copy()` made before, with a new `Encoder`.
+  - `add_cnf` into a solver that has clauses about the formula's taken variables
+    already, or has loaded another build of the same formula. A formula or a solver that
+    was pickled and read back counts as another build, and so does a deep copy of that.
+    Load it first, and once.
+  - A subclass whose `add` keeps the clauses for later, or writes them through another
+    `Encoder`. Write them to `self.sink.add`.
 - **A gate ignored `out` when its inputs alone decide it**, in every release so far.
   `and_gate([a, ~a], out=x)` returned the constant false and left `x` free, and so did
   a gate over no inputs, and `ite(c, t, t, out=x)`. Now `x` has the gate's value.
@@ -83,6 +108,19 @@ release workflow can no longer publish half a release. The `[native]` extra pins
 - An `Encoder` refuses `True` and `False` in a list of literals. They are the ints 1
   and 0, and were read as literals of variable 0. In an expression tree they are
   still constants.
+- `Totalizer.outputs` cannot be assigned to.
+- One encoding no longer calls the public gate of another. A subclass that overrides
+  `and_gate`, `xor_gate`, `ite`, `true_lit`, `tseitin`, `pb_leq` or `amo_pairwise` changes
+  the calls to it, and no longer the constraints that are made of such gates. `add` still
+  sees every clause, and `new_lit` every new variable but the one that is always true.
+- The check costs a small constraint up to 2 µs. A gate takes up to 30% longer. The
+  smallest ones, such as an implication or `exactly_one` of two, take up to about twice
+  as long. A large counter takes what it did in 0.2.1, within 10%, and solving is not
+  affected. A formula remembers every variable that a constraint took, even when its
+  clauses are deleted, and so does each copy of it. That is 50 to 200 bytes a variable: up
+  to a third more memory for a formula with counters, half more for one of small gates,
+  and a tenth more for a solver.
+- `Preprocessor.run` returns a formula with the names of the original.
 
 ### Tests
 

@@ -363,7 +363,8 @@ class Model:
 
     def add_clause(self, lits: Iterable) -> None:
         """Assert that one of ``lits`` holds, each of them anything `add` takes."""
-        self.enc.add([self.enc.tseitin(l) for l in lits])
+        trees = [self.enc._expression(l) for l in lits]
+        self.enc._add([self.enc._tseitin(t, 0) for t in trees])
 
     def all_different(self, variables: Iterable[IntVar]) -> None:
         """Pairwise-distinct, encoded value by value.

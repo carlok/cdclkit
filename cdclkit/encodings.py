@@ -42,10 +42,13 @@ this module uses exactly that.
 from __future__ import annotations
 
 from itertools import product
+from operator import is_
+from types import MethodType
 from typing import TYPE_CHECKING, Iterable, Sequence
 
 from dratify.cnf import CNF
 from dratify.lits import mk_lit, neg
+from .solver import LAST_TAKEN
 
 if TYPE_CHECKING:
     from .model import BoolVar
@@ -67,19 +70,13 @@ __all__ = [
 ]
 
 
-#: The name of a variable an encoder took for its own use and has shown to nobody.
-_AUX = "__aux"
-
-
 class SolverSink:
     """Adapts a :class:`~cdclkit.solver.Solver` to the encoder's sink protocol."""
 
-    __slots__ = ("solver", "_names")
+    __slots__ = ("solver",)
 
     def __init__(self, solver) -> None:
         self.solver = solver
-        #: as in a CNF, and kept on the solver so that its next encoder finds them
-        self._names: dict[int, str] = getattr(solver, "__dict__", {}).setdefault("_names", {})
 
     def new_var(self, name: str | None = None) -> int:
         return self.solver.new_var()
@@ -98,12 +95,67 @@ def _as_sink(target):
     return target
 
 
+def _taken_in(target) -> dict:
+    """The record that a formula or a solver keeps of the variables encoders took in it.
+
+    It is kept there because `at_most_k(f, ...)` builds a new Encoder every time. The
+    entry of variable ``v`` is under ``~v``, since a CNF has room for it only among its
+    names, and those start at 0 and are the caller's. It is the set of the variables that
+    the encoder which took ``v`` has handed to a caller. A copy of the formula has the
+    same set, and so does a solver that loads it. What is handed out later is then handed
+    out there too, and two sets for one number mean two variables, which cannot be in one
+    solver (see :meth:`Solver.add_cnf`). In a formula one more entry, `LAST_TAKEN`, has the
+    key of the newest of them.
+    """
+    if isinstance(target, CNF):
+        return target._names
+    return getattr(target, "__dict__", {}).setdefault("_taken", {})  # or for this encoder only
+
+
+class _Given(set[int]):
+    """The variables that one encoder has handed out, as `_taken_in` keeps them.
+
+    A deep copy of a formula or of a solver is about the same variables, so it has the same
+    set. A pickle has a plain one, for a reader that has dratify and no cdclkit. So what is
+    read back counts as another build, and so does each deep copy of that.
+    """
+
+    __slots__ = ()
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __reduce__(self):
+        return set, (list(self),)
+
+
+class _Mine:
+    """The `_Given` of an encoder, as the encoder itself keeps it.
+
+    A copy of the encoder goes on with a formula of its own, and what it takes there is its
+    own too. So it gets a new one, also when a subclass says how it is copied.
+    """
+
+    __slots__ = ("given",)
+
+    def __init__(self) -> None:
+        self.given = _Given()
+
+    def __reduce__(self):
+        return _Mine, ()
+
+
 def _literal(x) -> int:
     """A literal from what is not a plain int: a BoolVar of the model."""
     if isinstance(x, bool):
         raise TypeError(f"expected a literal, got {x}, which is the int {int(x)} and so "
                         f"would be a literal of variable 0")
     return getattr(x, "lit", x)
+
+
+def _unchanged(lits, own: list[int]) -> bool:
+    """Whether a subclass's `add` passes on what it got.  A BoolVar has no `==` for that."""
+    return type(lits) is list and len(lits) == len(own) and all(map(is_, lits, own))
 
 
 # --------------------------------------------------------------------------
@@ -124,16 +176,25 @@ class Encoder:
     A constraint may name variables the sink has not seen, as ``from_dimacs``
     makes easy: anything that needs an auxiliary variable first grows the sink to
     cover its own inputs. It cannot know about inputs of a *later* constraint, and
-    raises ``ValueError`` when one names a variable that was taken. Only what goes
-    through an encoder is checked, not a clause added straight to the formula or an
-    assumption, so a program that numbers its own variables should declare them
+    raises ``ValueError`` when one names a variable that was taken. That is a safety
+    net with holes. A clause added straight to the formula is not checked, nor is an
+    assumption. The variable behind a literal that a gate returned is the caller's,
+    however the caller came by its number. A formula read back from a file does not say
+    what was taken in it. A program that numbers its own variables should declare them
     before the first constraint.
 
     A literal can also be a ``BoolVar`` of :mod:`cdclkit.model`.
 
+    A subclass can override :meth:`add`, which every clause of every encoding goes
+    through, and :meth:`new_lit`, which every variable it takes comes from, but for the
+    one that is always true. A gate is defined once and then used again, so what ``add``
+    puts on a clause has to stay the same for as long as the encoder is used: two guards
+    need two encoders. If ``add`` keeps clauses for later, they go to ``self.sink.add``
+    and not through ``add`` again.
+
     For whoever adds an encoding here: a public method passes its literals through
     ``_inputs``, before anything else, and what it returns through ``_give``. In
-    between, ``_aux`` takes a variable and ``_add`` emits a clause.
+    between, ``_aux`` takes a variable and ``_add`` emits a clause, or ``_adder`` many.
     """
 
     #: Cap on direct XOR expansion, which emits 2^(k-1) clauses.  16 inputs is
@@ -147,9 +208,10 @@ class Encoder:
 
     def __init__(self, target=None) -> None:
         self.sink = _as_sink(target if target is not None else CNF())
-        #: Variable names, for `_AUX`. They belong to the formula and not to this
-        #: object, because `at_most_k(f, ...)` builds a new Encoder every time.
-        self._names: dict[int, str] = getattr(self.sink, "_names", {})
+        self._taken = _taken_in(self.formula)
+        self._mine = _Mine()  # those that this encoder took and handed out
+        #: the clause that an encoding is adding, and its literals once `_inputs` needs them
+        self._own: tuple[list[int], set[int]] | None = None
         self._true: int | None = None
         self._cache: dict[tuple, int] = {}
         self.n_clauses_emitted = 0
@@ -171,16 +233,27 @@ class Encoder:
     def new_lit(self, name: str | None = None) -> int:
         return mk_lit(self.new_var(name))
 
-    def _aux(self) -> int:
-        """A literal over a new variable of the encoding's own."""
-        v = self.new_var()
-        self._names[v] = _AUX
-        return mk_lit(v)
+    def _aux(self, name: str | None = None) -> int:
+        """A literal over a new variable of the encoding's own.
+
+        Only the constant has a name. It does not come from `new_lit`, because that of a
+        subclass can be without the parameter.
+        """
+        lit = self.new_lit() if name is None else mk_lit(self.new_var(name))
+        taken, key = self._taken, ~(lit >> 1)
+        if key in taken:
+            # The formula was cut back by hand, and this is another variable than before. So
+            # its record is a new one, and comes after the others: see `Solver._merge_taken`.
+            del taken[key]
+            self._mine = _Mine()
+        taken[key] = self._mine.given
+        taken[LAST_TAKEN] = key
+        return lit
 
     def _give(self, lit: int | None) -> int | None:
         """Hand a literal to the caller, who may name its variable from now on."""
-        if lit is not None and self._names.get(lit >> 1) == _AUX:
-            del self._names[lit >> 1]
+        if lit is not None and ~(lit >> 1) in self._taken:
+            self._taken[~(lit >> 1)].add(lit >> 1)
         return lit
 
     def _inputs(self, lits: Iterable[Lit]) -> list[int]:
@@ -191,20 +264,35 @@ class Encoder:
         it has not seen, which may be one of these: the binary encoding of two
         undeclared inputs read `x1 -> ~x1`. One that is already taken is refused,
         and so is a signed literal, before `neg` makes -2 of -1.
+
+        A subclass whose `add` was shown a clause may name what is in it, or the
+        opposite. But a clause with both is about a gate that took the number of a
+        guard, which nobody declared.
         """
         lits = [l if type(l) is int else _literal(l) for l in lits]
-        names, n = self._names, self.sink.nvars
+        taken, n, own, here = self._taken, self.sink.nvars, None, None
         for l in lits:
             if l < 0:
                 raise ValueError(
                     f"internal literals are non-negative; got {l} "
                     "(use from_dimacs for signed input)")
             v = l >> 1
-            if v in names and names[v] == _AUX:
-                raise ValueError(
-                    f"variable {v} (DIMACS {v + 1}) was taken by an earlier constraint for "
-                    f"its own use. Create your variables with new_var() before the first "
-                    f"constraint, and use the numbers it returns.")
+            if ~v in taken and v not in taken[~v]:
+                if own is None:
+                    clause, own = self._own or ((), set())
+                    if not own:
+                        own.update(clause)
+                if l not in own:
+                    if here is None:
+                        here = set(lits)
+                    if neg(l) not in own or neg(l) in here:
+                        raise ValueError(
+                            f"variable {v} (DIMACS {v + 1}) was taken by an earlier constraint for "
+                            f"its own use. Create your variables with new_var() before the first "
+                            f"constraint, and use the numbers it returns. A clause that is about "
+                            f"this one on purpose, as when it blocks a whole model, can go "
+                            f"straight to the formula. To undo a constraint, go back to a copy() "
+                            f"made before it.")
             while n <= v:
                 self.sink.new_var()
                 n += 1
@@ -226,11 +314,34 @@ class Encoder:
         return expr
 
     def add(self, lits: Iterable[Lit]) -> None:
-        self._add(self._inputs(lits))
-
-    def _add(self, lits: list[int]) -> None:
+        """Add a clause.  The encodings add theirs here too, for a subclass to see."""
+        if self._own is None or not _unchanged(lits, self._own[0]):
+            lits = self._inputs(lits)
         self.n_clauses_emitted += 1
         self.sink.add(lits)
+
+    def _add(self, lits: list[int]) -> None:
+        """Add one clause of an encoding, which may name the variables it took."""
+        self._adder()(lits)
+
+    def _adder(self):
+        """What adds a clause of an encoding.  A loop asks once, and nobody keeps the answer.
+
+        For a subclass can have another `add` than the one above, and so can this encoder
+        alone, from any time on. That one then gets every clause, through `_shown`.
+        """
+        return self._straight if self.add == MethodType(_ADD, self) else self._shown
+
+    def _straight(self, lits: list[int]) -> None:
+        self.n_clauses_emitted += 1
+        self.sink.add(lits)
+
+    def _shown(self, lits: list[int]) -> None:
+        was, self._own = self._own, (lits, set())
+        try:
+            self.add(lits[:])  # which may append to it
+        finally:
+            self._own = was
 
     def add_all(self, clauses: Iterable[Iterable[Lit]]) -> None:
         for c in clauses:
@@ -239,9 +350,7 @@ class Encoder:
     @property
     def true_lit(self) -> int:
         """A literal that is forced true, created on first use."""
-        lit = self._constant(True)
-        self._names[lit >> 1] = "__true"  # not `_AUX` any more: the caller has it
-        return lit
+        return self._give(self._constant(True))
 
     @property
     def false_lit(self) -> int:
@@ -249,7 +358,7 @@ class Encoder:
 
     def _constant(self, value: bool) -> int:
         if self._true is None:
-            self._true = self._aux()
+            self._true = self._aux("__true")
             self._add([self._true])
         return self._true if value else neg(self._true)
 
@@ -275,9 +384,10 @@ class Encoder:
         elif lits is None:
             self._add([neg(out)])
             return out
+        add = self._adder()
         for l in lits:  # out -> l
-            self._add([neg(out), l])
-        self._add([out] + [neg(l) for l in lits])  # AND(lits) -> out
+            add([neg(out), l])
+        add([out] + [neg(l) for l in lits])  # AND(lits) -> out
         return out
 
     def or_gate(self, lits: Iterable[Lit], out: Lit | None = None) -> int:
@@ -297,10 +407,11 @@ class Encoder:
         if out is None:
             out = self._aux()
             self._cache[key] = out
-        self._add([neg(out), a, b])
-        self._add([neg(out), neg(a), neg(b)])
-        self._add([out, neg(a), b])
-        self._add([out, a, neg(b)])
+        add = self._adder()
+        add([neg(out), a, b])
+        add([neg(out), neg(a), neg(b)])
+        add([out, neg(a), b])
+        add([out, a, neg(b)])
         return out
 
     def xor_chain(self, lits: Iterable[Lit], value: bool = True) -> None:
@@ -347,13 +458,14 @@ class Encoder:
         if out is None:
             out = self._aux()
             self._cache[key] = out
-        self._add([neg(out), neg(c), t])
-        self._add([neg(out), c, e])
-        self._add([out, neg(c), neg(t)])
-        self._add([out, c, neg(e)])
+        add = self._adder()
+        add([neg(out), neg(c), t])
+        add([neg(out), c, e])
+        add([out, neg(c), neg(t)])
+        add([out, c, neg(e)])
         # redundant but propagation-strengthening: t & e -> out, ~t & ~e -> ~out
-        self._add([neg(t), neg(e), out])
-        self._add([t, e, neg(out)])
+        add([neg(t), neg(e), out])
+        add([t, e, neg(out)])
         return out
 
     def implies(self, a: Lit, b: Lit) -> None:
@@ -450,8 +562,9 @@ class Encoder:
             return self._and(lits)
         out = self._aux()
         if polarity > 0:  # out -> AND(lits)
+            add = self._adder()
             for l in lits:
-                self._add([neg(out), l])
+                add([neg(out), l])
         else:  # AND(lits) -> out
             self._add([out] + [neg(l) for l in lits])
         return out
@@ -477,11 +590,11 @@ class Encoder:
         self._pairwise(self._inputs(lits))
 
     def _pairwise(self, lits: Sequence[int]) -> None:
-        n = len(lits)
+        n, add = len(lits), self._adder()
         for i in range(n):
             li = neg(lits[i])
             for j in range(i + 1, n):
-                self._add([li, neg(lits[j])])
+                add([li, neg(lits[j])])
 
     def amo_binary(self, lits: Iterable[Lit]) -> None:
         """Bimander/binary encoding: ceil(log2 n) aux vars, n*log n clauses.
@@ -499,11 +612,11 @@ class Encoder:
         if n <= 1:
             return
         bits = max(1, (n - 1).bit_length())
-        code = [self._aux() for _ in range(bits)]
+        code, add = [self._aux() for _ in range(bits)], self._adder()
         for i, x in enumerate(lits):
             nx = neg(x)
             for b in range(bits):
-                self._add([nx, code[b] if (i >> b) & 1 else neg(code[b])])
+                add([nx, code[b] if (i >> b) & 1 else neg(code[b])])
 
     def amo_commander(self, lits: Iterable[Lit], group: int = 3) -> None:
         """Klieber-Kwon commander encoding: linear size *and* arc consistent.
@@ -521,6 +634,7 @@ class Encoder:
             self._pairwise(lits)
             return
         commanders: list[int] = []
+        add = self._adder()
         for i in range(0, len(lits), group):
             g = lits[i : i + group]
             if len(g) == 1:
@@ -529,8 +643,8 @@ class Encoder:
             c = self._aux()
             self._pairwise(g)
             for x in g:  # x -> c
-                self._add([neg(x), c])
-            self._add([neg(c)] + list(g))  # c -> OR(g)
+                add([neg(x), c])
+            add([neg(c)] + list(g))  # c -> OR(g)
             commanders.append(c)
         self._commander(commanders, group)
 
@@ -552,7 +666,7 @@ class Encoder:
             raise ValueError(f"unknown at-most-one method {method!r}")
 
     def at_least_one(self, lits: Iterable[Lit]) -> None:
-        self.add(lits)
+        self._add(self._inputs(lits))
 
     def exactly_one(self, lits: Iterable[Lit], method: str = "auto") -> None:
         lits = self._inputs(lits)
@@ -581,17 +695,18 @@ class Encoder:
                 self._add([neg(x)])
             return
         s = [[self._aux() for _ in range(k)] for _ in range(n - 1)]
-        self._add([neg(lits[0]), s[0][0]])
+        add = self._adder()
+        add([neg(lits[0]), s[0][0]])
         for j in range(1, k):
-            self._add([neg(s[0][j])])
+            add([neg(s[0][j])])
         for i in range(1, n - 1):
-            self._add([neg(lits[i]), s[i][0]])
-            self._add([neg(s[i - 1][0]), s[i][0]])
+            add([neg(lits[i]), s[i][0]])
+            add([neg(s[i - 1][0]), s[i][0]])
             for j in range(1, k):
-                self._add([neg(lits[i]), neg(s[i - 1][j - 1]), s[i][j]])
-                self._add([neg(s[i - 1][j]), s[i][j]])
-            self._add([neg(lits[i]), neg(s[i - 1][k - 1])])
-        self._add([neg(lits[n - 1]), neg(s[n - 2][k - 1])])
+                add([neg(lits[i]), neg(s[i - 1][j - 1]), s[i][j]])
+                add([neg(s[i - 1][j]), s[i][j]])
+            add([neg(lits[i]), neg(s[i - 1][k - 1])])
+        add([neg(lits[n - 1]), neg(s[n - 2][k - 1])])
 
     def amk_totalizer(self, lits: Sequence[Lit], k: int) -> "Totalizer":
         """Build a totalizer and assert ``sum <= k``.  Returns the totalizer."""
@@ -719,6 +834,10 @@ class Encoder:
         self.assert_pb_geq(weights, lits, value)
 
 
+#: For `_adder`, which looks whether there is another in its place.
+_ADD = Encoder.add
+
+
 # --------------------------------------------------------------------------
 # totalizer
 # --------------------------------------------------------------------------
@@ -775,6 +894,7 @@ class Totalizer:
         m, n = len(a), len(b)
         size = min(m + n, self.max_count)
         out = [enc._aux() for _ in range(size)]
+        add = enc._adder()
         # "at least" direction: alpha from a and beta from b imply alpha+beta
         for alpha in range(m + 1):
             for beta in range(n + 1):
@@ -786,7 +906,7 @@ class Totalizer:
                     clause.append(neg(a[alpha - 1]))
                 if beta > 0:
                     clause.append(neg(b[beta - 1]))
-                enc._add(clause)
+                add(clause)
         # "at most" direction: not alpha and not beta imply not alpha+beta+1
         for alpha in range(m + 1):
             for beta in range(n + 1):
@@ -798,7 +918,7 @@ class Totalizer:
                     clause.append(a[alpha])
                 if beta < n:
                     clause.append(b[beta])
-                enc._add(clause)
+                add(clause)
         return out
 
     # -- bounds -------------------------------------------------------------
@@ -932,7 +1052,7 @@ class Optimiser:
         if bound is not None and bound < 0 and self.totalizer is None:
             return None  # nothing to count, so a count of 0, which is not <= -1
         if bound is not None and self.totalizer is not None:
-            lit = self.totalizer.at_most_lit(bound)
+            lit = self.totalizer._at_most(bound)
             if lit is not None:
                 if permanent:
                     self.solver.add_clause([lit])
