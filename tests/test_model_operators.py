@@ -17,7 +17,7 @@ import random
 import unittest
 
 from cdclkit.encodings import optimise
-from cdclkit.model import Model
+from cdclkit.model import BoolVar, Model
 from dratify.lits import neg
 
 from tests.util import fuzz_cases, fuzz_seed
@@ -155,6 +155,9 @@ class TestWhatPythonWouldAnswerIsRefused(unittest.TestCase):
             "is_": x.is_(3), "ge": x.ge(2), "le": x.le(2), "le all": x.le(3), "ge none": x.ge(4),
             "in_": x.in_([1]), "a & b": a & b, "a | b": a | b, "a ^ b": a ^ b,
             "a >> b": a >> b, "iff": a.iff(b), "~(a & b)": ~(a & b), "a == b": a == b,
+            # their literals are 0 and 1, which are False and True to Python
+            "a == False": a == False, "~a == True": ~a == True,  # noqa: E712
+            "a tree and itself": (a & b) == (a & b), "a != a": a != a,
         }.items():
             with self.subTest(name):
                 with self.assertRaises(TypeError):
@@ -195,6 +198,17 @@ class TestWhatPythonWouldAnswerIsRefused(unittest.TestCase):
                 self._refused(neg=lambda: neg(c), variable=lambda: c >> 1,
                               sign=lambda: c & 1, negative=lambda: c | 1)
         self.assertEqual(neg(a.lit), (~a).lit)
+
+    def test_the_literal_1_can_be_wrapped(self):
+        """It is "not" the model's first variable, so `b >> neg(first)` is refused as
+        well, and the message says how to write it."""
+        m = Model()
+        first, b = m.new_lit("first"), m.bool_var("b")
+        with self.assertRaisesRegex(TypeError, r"BoolVar\(model, 1\)"):
+            b >> neg(first)
+        m.add(b >> BoolVar(m, neg(first)))
+        self.assertEqual({(s[first], s[b]) for s in m.solutions()},
+                         {(False, False), (False, True), (True, False)})
 
     def test_any_other_raw_literal_on_the_right_is_taken(self):
         a, b, x = self.a, self.b, self.x
@@ -261,11 +275,37 @@ class TestAComparisonIsALiteralToo(unittest.TestCase):
         """`x.is_(3) in set(solver.conflict)` compared ints. With a hash of its own a
         BoolVar would never be found there, and nothing would say so."""
         b = self.x.is_(3)
-        self.assertIn(b, {b})
         self.assertNotIn(b, {self.x.is_(1).lit, self.y.is_(3).lit})
-        for where in ({b.lit}, {b.lit: 0}, [b.lit], {self.x.is_(3)}):
+        for where in ({b.lit}, {b.lit: 0}, [b.lit], [self.x.is_(1), b]):
             with self.subTest(where=where), self.assertRaises(TypeError):
                 b in where
+
+    def test_a_set_or_a_dict_finds_the_same_comparison(self):
+        """`x == 3` is a new object each time, and was the same int."""
+        x = self.x
+        value = {x == v: v for v in DOM}
+        self.assertEqual([value[x == v] for v in DOM], list(DOM))
+        self.assertEqual(value[~(x != 3)], 3)
+        self.assertNotIn(x != 3, value)
+        self.assertEqual(len({x == 3, x.is_(3), ~~(x == 3), x == 2}), 2)
+
+    def test_a_constraint_equal_to_itself_is_true(self):
+        """That is what a set asks, and it is also the right answer in a chain."""
+        x, y = self.x, self.y
+        self.assertTrue(x.is_(3) == x.is_(3))
+        self.m.add(x.is_(3) == x.is_(3) == y.is_(2))
+        self.m.add((x.is_(1) == x.is_(1)) & ~(y == 3))
+        self.assertEqual(self._pairs(), {(a, b) for a in DOM for b in DOM
+                                         if (a == 3) == (b == 2) and b != 3})
+        with self.assertRaises(TypeError):
+            bool(x.is_(3) == x.is_(1))
+
+    def test_two_models_do_not_mix_in_a_comparison(self):
+        """Their literals are the same numbers, so `==` would hold between strangers."""
+        a, b = Model().bool_var("a"), Model().bool_var("b")
+        for ask in (lambda: a == b, lambda: a != b, lambda: {a: 1, b: 2}, lambda: {a, b}):
+            with self.assertRaisesRegex(TypeError, "two models"):
+                ask()
 
     def test_in_an_encoder(self):
         self.m.enc.assert_expr(("or", self.x.ge(3), ("not", self.y.is_(1))))

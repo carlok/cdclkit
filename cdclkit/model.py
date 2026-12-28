@@ -45,9 +45,9 @@ __all__ = ["Model", "BoolVar", "IntVar", "Solution"]
 
 def _no_truth_value(self):
     raise TypeError(
-        f"{self!r} has no truth value until the model is solved. `a and b`, `not a` "
-        f"and `x == y == z` are evaluated by Python and never reach the model: write "
-        f"`a & b`, `a | b`, `~a` and `(x == y) & (y == z)`.")
+        f"{self!r} has no truth value until the model is solved. `a and b`, `not a`, "
+        f"`x == y == z` and `a in [b]` are evaluated by Python and never reach the "
+        f"model: write `a & b`, `a | b`, `~a` and `(x == y) & (y == z)`.")
 
 
 def _not_a_number(self, other):
@@ -87,7 +87,8 @@ class _Constraint:
             raise TypeError(
                 f"{self!r} is a constraint, and neg(), `^ 1`, `>> 1`, `& 1` and `| 1` are "
                 f"for literals: write `~a` to negate it, and `a.lit` for the literal of a "
-                f"BoolVar.")
+                f"BoolVar. The literal 1 itself, \"not\" the first variable of a model, is "
+                f"BoolVar(model, 1) here.")
         return _tree(op, self, other)
 
     def __and__(self, other):
@@ -141,6 +142,12 @@ class _Tree(_Constraint, tuple):
 
     __hash__ = tuple.__hash__
 
+    def __bool__(self):
+        # `a == a`: how a set or a dict finds `x == 3` again, a new BoolVar each time
+        if self[0] == "iff" and type(self[1]) is type(self[2]) is int and self[1] == self[2]:
+            return True
+        return _no_truth_value(self)
+
 
 def _tree(op: str, *operands) -> _Tree:
     return _Tree((op, *[x.lit if isinstance(x, BoolVar) else x for x in operands]))
@@ -162,6 +169,11 @@ class BoolVar(_Constraint):
 
     def __invert__(self):
         return BoolVar(self.model, neg(self.lit), f"~{self.name}")
+
+    def _comparable(self, other):
+        if isinstance(other, BoolVar) and other.model is not self.model:
+            raise TypeError(f"{self!r} and {other!r} belong to two models")
+        return super()._comparable(other)
 
     def __hash__(self):
         # Its literal's, so that a lookup among literals gets as far as `==`, which
