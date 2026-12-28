@@ -294,9 +294,12 @@ README example.
       strict by design, and `--relaxed` and `-f` do not cover it. Checking
       found a different kissat bug: most clause-section parse errors are
       reported as line 1.)*
-- [ ] **LRAT output**, which is what `cake_lpr` consumes. That is the bridge
+- [x] **LRAT output**, which is what `cake_lpr` consumes. That is the bridge
       from "carefully written checker" to "feeds a formally verified one", and
       it is the single strongest addition available to the trust story.
+      *(`check_proof(..., lrat=)` in dratify, `--lrat` here. The verified checker
+      in Lean's standard library accepted every certificate of a refutation that
+      it was given, 2,364 in dratify's campaign. `cake_lpr` has not been tried.)*
 - [ ] **Backward checking**, optional. Would close the 1.75x gap against
       drat-trim on large proofs. Not required to ship.
 - [ ] **Second-machine benchmark validation.** Every performance figure in this
@@ -341,15 +344,13 @@ next packaging decision.
 
 ## Open questions
 
-1. **LRAT priority.** It is the bridge to `cake_lpr` (CakeML-verified) and the
-   strongest available addition to the trust story. It is the next round.
-2. **The six search knobs have no CLI flags.** `Config` exposes
+1. **The six search knobs have no CLI flags.** `Config` exposes
    `target_phase`, `target_reset`, `walk_flips`, `walk_interval`,
    `walk_patience`, `walk_min_conflicts` and `block_restart`; `cdclkit solve`
    exposes none of them. probSAT rephasing cannot be turned off from a shell,
    so `--restart glucose` alone does not restore the pre-2026 behaviour, and
    the tuning `ALGORITHMS.md` §4 describes is library-only. Decide whether the
    CLI is meant to be tunable at all before adding seven flags to it.
-3. **Every performance figure still comes from one host.** Second-machine
+2. **Every performance figure still comes from one host.** Second-machine
    validation would say which of them are properties of the code and which are
    properties of this laptop.

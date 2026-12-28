@@ -12,9 +12,9 @@ dependencies = [
 
 [[package]]
 name = "dratify"
-version = "0.1.11"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4633d0ba4ed6558f5a5d48f90079521f7c6930abf2ec043f5d51e3be292a0870"
+checksum = "90bf534e899402607792c84630ad4f66d3413da2c94e470867d94aad78df24d9"
 
 [[package]]
 name = "heck"

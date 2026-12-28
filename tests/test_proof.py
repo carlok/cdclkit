@@ -12,6 +12,7 @@ otherwise be entirely uncovered.
 
 from __future__ import annotations
 
+import io
 import random
 import unittest
 
@@ -260,6 +261,11 @@ class TestBothCheckersAgree(unittest.TestCase):
         rs = check_proof(formula, steps, engine="native", **kw)
         return py, rs
 
+    def _certificate(self, formula, steps, engine, **kw):
+        out = io.StringIO()
+        check_proof(formula, steps, engine=engine, lrat=out, **kw)
+        return out.getvalue()
+
     def _assert_agree(self, formula, steps, label="", **kw):
         py, rs = self._both(formula, steps, **kw)
         self.assertEqual(py.ok, rs.ok, f"{label}: verdicts differ "
@@ -271,6 +277,9 @@ class TestBothCheckersAgree(unittest.TestCase):
             self.assertEqual(py.rat_steps, rs.rat_steps, f"{label}: rat_steps")
         else:
             self.assertEqual(py.failed_step, rs.failed_step, f"{label}: failed_step")
+        self.assertEqual(self._certificate(formula, steps, "python", **kw),
+                         self._certificate(formula, steps, "native", **kw),
+                         f"{label}: LRAT certificates differ")
         return py, rs
 
     @unittest.skipUnless(native.available(), "native checker not built")

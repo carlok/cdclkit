@@ -7,6 +7,20 @@ that covers and what it does not.
 
 ## [Unreleased]
 
+### Added
+
+- **`cdclkit solve --lrat FILE` and `cdclkit check --lrat FILE` write an LRAT
+  certificate**: the proof, with the reason for every step. Checkers that have been
+  proved correct read it along with the formula, `cake_lpr` and the one in Lean's
+  standard library among them, so that an UNSAT answer need not rest on this package
+  or on dratify. `solve --lrat` implies `--self-check`.
+- `cdclkit_native.check_proof_lrat`, so that `dratify.check_proof(..., lrat=)` runs
+  on the Rust checker.
+
+### Changed
+
+- cdclkit requires dratify 0.2.0, and the native engine is built on its crate.
+
 ## [0.3.1] — 2026-12-29
 
 Upgrade with `pip install -U "cdclkit[native]"` if you use the native engine:
