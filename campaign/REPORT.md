@@ -100,11 +100,10 @@ from the command line is Critical, and the Bug line covers a library caller driv
 | mus-2, mus-3 | Note | A docstring overstated a cost, now fixed; `--method core --verify` exits 1 on a correct core that is not minimal, as its help now says. |
 | modelling-14, -15, -16 | Note | `proof_steps` differs by engine, and both replay; `solutions()` without `project` repeats solutions; `differential_solve` varies nothing with no cardinality constraint. Documented. |
 
-Also not fixed: encodings-4 covers a constraint's own inputs, not a later constraint's.
-
 Fixed after the campaign, in 0.2.2: `-j` dropped the search flags, and `--adaptive` ignored
-`--prep-rounds`. Combining comparisons of an `IntVar`, as in `(x == 3) & (y == 4)`, gave wrong answers.
-This campaign missed it, because its generator put only a `BoolVar` on the left of an operator.
+`--prep-rounds`. The encodings-4 fix covered a constraint's own inputs, not a later constraint's, which
+now raises `ValueError`. Combining comparisons of an `IntVar`, as in `(x == 3) & (y == 4)`, gave wrong
+answers. This campaign missed it, because its generator put only a `BoolVar` on the left of an operator.
 `tests/test_model_operators.py` combines every kind of constraint. Details and the status logic:
 `campaign/findings/STATUS.md`, `campaign/status.py`.
 

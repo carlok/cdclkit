@@ -19,10 +19,11 @@ import itertools
 import random
 import unittest
 
-from tests.util import fuzz_seed
+from tests.util import fuzz_cases, fuzz_seed
 
 from dratify.cnf import CNF
-from cdclkit.encodings import Encoder, Optimiser, Totalizer, optimise
+from cdclkit.encodings import (Encoder, Optimiser, Totalizer, at_most_k, at_most_one,
+                               exactly_k, optimise)
 from dratify.lits import mk_lit, neg
 from cdclkit.solver import Solver
 
@@ -978,6 +979,182 @@ class TestUndeclaredInputs(unittest.TestCase):
     def test_totalizer_directly(self):
         self._agree(lambda e, xs: Totalizer(e, xs).assert_at_most(1), 3,
                     lambda bits: sum(bits) <= 1)
+
+
+class TestAVariableAlreadyTaken(unittest.TestCase):
+    """The same collision one constraint later. `at_most_k` over undeclared `x1` to
+    `x4` takes `x5` and up for its counter, so a second one over `x5` to `x8` was
+    about the first one's counter: 19 solutions where 121 are right."""
+
+    #: constraints over four literals that take variables of their own
+    TAKERS = {
+        "binary": lambda t, xs: Encoder(t).at_most_one(xs, "binary"),
+        "commander": lambda t, xs: Encoder(t).at_most_one(xs, "commander"),
+        "sequential": lambda t, xs: Encoder(t).at_most_k(xs, 2, "sequential"),
+        "totalizer": lambda t, xs: Encoder(t).at_most_k(xs, 2, "totalizer"),
+        "free function": lambda t, xs: exactly_k(t, xs, 2),
+        "pseudo-boolean": lambda t, xs: Encoder(t).assert_pb_leq([3, 2, 2, 1], xs, 4),
+        "parity": lambda t, xs: Encoder(t).xor_chain(xs),
+        "tree": lambda t, xs: Encoder(t).assert_expr(
+            ("or", ("and", xs[0], xs[1]), ("xor", xs[2], xs[3]))),
+    }
+
+    #: anything that takes a literal from its caller
+    USERS = {
+        "add": lambda e, x, y: e.add([x, y]),
+        "add_all": lambda e, x, y: e.add_all([[x], [y]]),
+        "implies": lambda e, x, y: e.implies(y, x),
+        "equiv": lambda e, x, y: e.equiv(y, x),
+        "and_gate": lambda e, x, y: e.and_gate([y, x]),
+        "or_gate": lambda e, x, y: e.or_gate([y, x]),
+        "xor_gate": lambda e, x, y: e.xor_gate(y, x),
+        "ite": lambda e, x, y: e.ite(y, x, neg(y)),
+        "out": lambda e, x, y: e.and_gate([y], out=x),
+        "xor_chain": lambda e, x, y: e.xor_chain([y, x]),
+        "tseitin": lambda e, x, y: e.tseitin(("and", y, ("not", x))),
+        "assert_expr": lambda e, x, y: e.assert_expr(("and", y, ("or", x, y))),
+        "pairwise": lambda e, x, y: e.at_most_one([y, x], "pairwise"),
+        "binary": lambda e, x, y: e.at_most_one([y, x], "binary"),
+        "commander": lambda e, x, y: e.at_most_one([y, y, y, x], "commander"),
+        "sequential": lambda e, x, y: e.amk_sequential([y, x], 1),
+        "none of them": lambda e, x, y: e.at_most_k([y, x], 0),
+        "at most all": lambda e, x, y: e.at_most_k([y, x], 2),
+        "at least none": lambda e, x, y: e.at_least_k([y, x], 0),
+        "more than all": lambda e, x, y: e.at_least_k([y, x], 3),
+        "fewer than none": lambda e, x, y: e.at_most_k([y, x], -1),
+        "at_least_one": lambda e, x, y: e.at_least_one([y, x]),
+        "exactly_k": lambda e, x, y: e.exactly_k([y, x], 1),
+        "pb_leq": lambda e, x, y: e.pb_leq([1, 1], [y, x], 1),
+        "totalizer": lambda e, x, y: Totalizer(e, [y, x]),
+    }
+
+    def test_it_is_refused_whoever_took_it(self):
+        for name, take in self.TAKERS.items():
+            for sink in (CNF, Solver):
+                with self.subTest(name, sink=sink.__name__):
+                    target = sink()
+                    take(target, [mk_lit(i) for i in range(4)])
+                    self.assertGreater(target.nvars, 4)
+                    for v in range(4, target.nvars):
+                        with self.assertRaisesRegex(ValueError, "new_var"):
+                            Encoder(target).add([mk_lit(v)])
+
+    def test_it_is_refused_whoever_asks(self):
+        for name, use in self.USERS.items():
+            with self.subTest(name):
+                f = CNF()
+                enc = Encoder(f)
+                enc.at_most_k([mk_lit(i) for i in range(4)], 2)
+                before = f.nvars, list(f.clauses)
+                with self.assertRaisesRegex(ValueError, "new_var"):
+                    use(enc, neg(mk_lit(4)), mk_lit(0))
+                self.assertEqual((f.nvars, f.clauses), before)
+
+    def test_a_variable_once_named_is_never_taken(self):
+        """Whatever the constraint does with it, even nothing at all."""
+        for name, use in self.USERS.items():
+            for sink in (CNF, Solver):
+                with self.subTest(name, sink=sink.__name__):
+                    target = sink()
+                    enc = Encoder(target)
+                    enc.add([mk_lit(1)])  # true at the root, so a Solver drops its clauses
+                    use(enc, mk_lit(6), mk_lit(1))
+                    enc.at_most_k([mk_lit(i) for i in range(4)], 2)
+                    enc.add([mk_lit(6)])
+
+    def test_literals_can_come_from_a_generator(self):
+        """`and_gate` over one was the constant true: its inputs were used up before
+        it looked at them."""
+        xs = [mk_lit(i) for i in range(4)]
+        builds = {
+            "and_gate": lambda e, xs: e.and_gate(xs), "or_gate": lambda e, xs: e.or_gate(xs),
+            "add": lambda e, xs: e.add(xs), "xor_chain": lambda e, xs: e.xor_chain(xs),
+            "at_most_one": lambda e, xs: e.at_most_one(xs),
+            "exactly_one": lambda e, xs: e.exactly_one(xs),
+            "at_most_k": lambda e, xs: e.at_most_k(xs, 2),
+            "at_least_k": lambda e, xs: e.at_least_k(xs, 2),
+            "exactly_k": lambda e, xs: e.exactly_k(xs, 2),
+            "pb_leq": lambda e, xs: e.pb_leq([4, 3, 2, 1], xs, 5),
+            "assert_pb_geq": lambda e, xs: e.assert_pb_geq([4, 3, 2, 1], xs, 5),
+            "Totalizer": lambda e, xs: Totalizer(e, xs).outputs,
+        }
+        for name, build in builds.items():
+            with self.subTest(name):
+                once, again = Encoder(CNF(4)), Encoder(CNF(4))
+                self.assertEqual(build(once, (x for x in xs)), build(again, xs))
+                self.assertEqual(once.formula.clauses, again.formula.clauses)
+
+    def test_what_was_handed_out_is_the_callers(self):
+        """A gate's output is a variable of the encoder too, but not a secret one."""
+        f = CNF(4)
+        a, b, c, d = (mk_lit(i) for i in range(4))
+        enc = Encoder(f)
+        enc.assert_expr(("or", ("and", a, b), ("xor", c, d)))  # takes the gates below first
+        enc.assert_pb_leq([3, 2, 2, 1], [a, b, c, d], 6)
+        given = [
+            enc.and_gate([a, b]), enc.or_gate([b, c]), enc.xor_gate(c, d), enc.ite(a, b, c),
+            enc.tseitin(("and", a, ("or", c, d)), 1), enc.pb_leq([3, 2, 2, 1], [a, b, c, d], 4),
+            enc.new_lit(), enc.true_lit, enc.false_lit, *Totalizer(enc, [a, b, c]).outputs,
+        ]
+        for l in given:
+            Encoder(f).add([l, neg(l), a])
+            Encoder(f).at_most_k([l, neg(l), a], 2)
+
+    def test_any_sequence_is_right_or_refused(self):
+        """Never quietly wrong, and never refused once the inputs are declared."""
+        base = fuzz_seed(20261229)
+        refused = 0
+        for i in range(fuzz_cases(120)):
+            for declared in (False, True):
+                with self.subTest(seed=base + i, declared=declared):
+                    rng = random.Random(base + i)
+                    n, f = 7, CNF()
+                    if declared:
+                        f.new_vars(n)
+                    named, holds = set(), []
+                    try:
+                        for _ in range(3):
+                            vs, meaning = self._constrain(rng, f, n)
+                            named.update(vs)
+                            holds.append(meaning)
+                    except ValueError as e:
+                        self.assertIn("new_var", str(e))
+                        self.assertFalse(declared)
+                        refused += 1
+                        continue
+                    s = Solver(max(n, f.nvars))
+                    ok = s.add_cnf(f)
+                    for bits in itertools.product((0, 1), repeat=n):
+                        # any other variable was never this program's to assume
+                        got = bool(ok and s.solve([mk_lit(v, not bits[v]) for v in named]))
+                        self.assertEqual(got, all(h(bits) for h in holds), bits)
+        self.assertGreater(refused, 10)
+
+    @staticmethod
+    def _constrain(rng, f, n):
+        """Constrain some of the first n variables; returns which, and the meaning."""
+        vs = rng.sample(range(n), rng.randint(2, 4))
+        xs = [mk_lit(v) for v in vs]
+        k = rng.randint(0, len(vs))
+        w = [rng.randint(1, 3) for _ in vs]
+        kind = rng.randrange(6)
+        if kind == 0:
+            at_most_one(f, xs, rng.choice(("pairwise", "binary", "commander")))
+            return vs, lambda b: sum(b[v] for v in vs) <= 1
+        if kind == 1:
+            at_most_k(f, xs, k, rng.choice(AMK_METHODS))
+            return vs, lambda b: sum(b[v] for v in vs) <= k
+        if kind == 2:
+            exactly_k(f, xs, k, rng.choice(AMK_METHODS))
+            return vs, lambda b: sum(b[v] for v in vs) == k
+        if kind == 3:
+            Encoder(f).assert_pb_leq(w, xs, k + 1)
+            return vs, lambda b: sum(c * b[v] for c, v in zip(w, vs)) <= k + 1
+        if kind == 4:
+            Encoder(f).xor_chain(xs)
+            return vs, lambda b: sum(b[v] for v in vs) % 2 == 1
+        Encoder(f).assert_expr(("or", ("and", xs[0], xs[1]), neg(xs[-1])))
+        return vs, lambda b: (b[vs[0]] and b[vs[1]]) or not b[vs[-1]]
 
 
 class TestNoInputs(unittest.TestCase):

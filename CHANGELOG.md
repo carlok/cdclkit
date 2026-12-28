@@ -9,7 +9,8 @@ that covers and what it does not.
 
 ## [0.2.2] — 2026-11-26
 
-Combining comparisons of an `IntVar` no longer gives wrong answers. Two
+Combining comparisons of an `IntVar` no longer gives wrong answers, and neither
+does a constraint over a variable that an earlier one took for itself. Two
 command-line flags that were accepted and then ignored now take effect, and the
 release workflow can no longer publish half a release. The `[native]` extra pins
 `cdclkit-native` 0.2.2.
@@ -26,6 +27,16 @@ release workflow can no longer publish half a release. The `[native]` extra pins
   **Refused now, where before they compiled to something else:** `and`, `or`, `not`
   and chained comparisons on any constraint; `sum([x == 1, y == 1]) <= 1`, and `<=`
   between constraints; `neg(a)` on a `BoolVar`, which is written `~a`.
+- **A constraint could be about another constraint's variables, in every release so
+  far.** `at_most_k` over `x1` to `x4`, on a formula that declares nothing, takes
+  `x5` and up for its counter. A second one over the caller's own `x5` to `x8` was
+  then about that counter: 19 solutions where 121 are right. 0.2.0 made each
+  constraint safe from its own variables only. Naming a taken variable through an
+  `Encoder` or a free function now raises `ValueError` and says to create variables
+  first, with `new_var`. A program that does so gets the same clauses as before. A
+  clause added straight to the `CNF` or `Solver` is not checked, nor an assumption.
+- **`Encoder.and_gate` over a generator was the constant true**, in 0.2.0 and 0.2.1.
+  Every method that takes literals now accepts any iterable of them.
 - **`-j N` ignored the search flags.** `cdclkit solve -j 2 --restart none` ran two
   workers on their own settings, and neither used `--restart none`. `--var-decay`,
   `--ccmin`, `--no-phase-saving`, `--rnd-freq` and `--seed` were dropped the same
@@ -67,10 +78,6 @@ The soundness campaign's open findings (`campaign/findings/STATUS.md`) are uncha
   `Model.solutions()` without `project` repeats user-level solutions (modelling-15).
   `differential_solve` varies nothing on a model with no cardinality constraint
   (modelling-16). The docstrings say so.
-- The encodings-4 fix covers a constraint's own inputs but not a later
-  constraint's. A later constraint over a variable that an earlier one took as an
-  auxiliary still collides with it. Declare inputs with `new_var` before encoding
-  over them.
 
 ## [0.2.1] — 2026-11-09
 
