@@ -22,6 +22,7 @@ import unittest
 from tests.util import fuzz_cases, fuzz_seed
 
 from dratify.cnf import CNF
+from cdclkit import native
 from cdclkit.encodings import (Encoder, Optimiser, Totalizer, at_least_k, at_least_one,
                                at_most_k, at_most_one, exactly_k, exactly_one, optimise)
 from cdclkit.model import BoolVar
@@ -1032,16 +1033,24 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
         "totalizer": lambda e, x, y: Totalizer(e, [y, x]),
     }
 
-    def test_it_is_refused_whoever_took_it(self):
+    def _refused_by_the_next_encoder(self, sink):
         for name, take in self.TAKERS.items():
-            for sink in (CNF, Solver):
-                with self.subTest(name, sink=sink.__name__):
-                    target = sink()
-                    take(target, [mk_lit(i) for i in range(4)])
-                    self.assertGreater(target.nvars, 4)
-                    for v in range(4, target.nvars):
-                        with self.assertRaisesRegex(ValueError, "new_var"):
-                            Encoder(target).add([mk_lit(v)])
+            with self.subTest(name, sink=sink):
+                target = sink(0)
+                take(target, [mk_lit(i) for i in range(4)])
+                self.assertGreater(target.nvars, 4)
+                for v in range(4, target.nvars):
+                    with self.assertRaisesRegex(ValueError, "new_var"):
+                        Encoder(target).add([mk_lit(v)])
+
+    def test_it_is_refused_whoever_took_it(self):
+        self._refused_by_the_next_encoder(CNF)
+        self._refused_by_the_next_encoder(Solver)
+
+    @unittest.skipUnless(native.available(), "native engine not built")
+    def test_it_is_refused_on_a_native_solver_too(self):
+        """Which had nowhere to keep the names, so an encoder knew only its own."""
+        self._refused_by_the_next_encoder(native.require().Solver)
 
     def test_it_is_refused_whoever_asks(self):
         for name, use in self.USERS.items():
