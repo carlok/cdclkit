@@ -123,6 +123,11 @@ lint:
 # -I keeps the current directory off sys.path. Without it, the build/ directory
 # setuptools leaves in the checkout imports as a namespace package, the check
 # passes with no `build` installed, and `-m build` then fails.
+#
+# The build dates the files it generates, and a wheel keeps the dates. With the
+# last commit's date, every build of a commit gives the same wheel.
+export SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
+
 dist: venv
 	@$(VENV_PY) -I -c 'import build' 2>/dev/null || .venv/bin/pip install -q build hatchling
 	rm -rf dist

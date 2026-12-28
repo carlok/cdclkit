@@ -143,10 +143,10 @@ sw_vers 2>/dev/null || lsb_release -a 2>/dev/null
 shasum -a 256 dist/*
 ```
 
-The pure-Python wheel is `py3-none-any` and is byte-identical between builds
-from the same source — `make repro` checks it, and it holds today. That is a
-same-machine result; cross-machine reproducibility is plausible but has not
-been measured, so do not claim it. The native wheels are abi3, one per platform
+The pure-Python wheel is `py3-none-any` and is byte-identical between builds of
+the same commit, because `make dist` dates the files it generates by the commit.
+`make repro` checks it. That is a same-machine result; cross-machine
+reproducibility is plausible but has not been measured, so do not claim it. The native wheels are abi3, one per platform
 for every Python from 3.10 up, and are not expected to reproduce across
 toolchains.
 
