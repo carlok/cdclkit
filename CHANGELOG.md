@@ -7,6 +7,8 @@ that covers and what it does not.
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-29
+
 Upgrade with `pip install -U "cdclkit[native]"` if you use the native engine:
 `pip install -U cdclkit` does not touch it.
 
