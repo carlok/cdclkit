@@ -28,6 +28,9 @@ python3 -m cdclkit solve instance.cnf --self-check --check-model
 - **UNSAT** → the solver emits a DRAT proof and [`dratify`](https://github.com/carlok/dratify)
   replays it, confirming every derived clause really follows and the empty
   clause is reached.
+- **`--lrat FILE`** → the same proof as an LRAT certificate, for a checker that has
+  itself been proved correct. dratify's README
+  [names two](https://github.com/carlok/dratify#hand-the-result-to-a-verified-checker).
 
 A solver that says "unsatisfiable" and offers nothing else is asking to be
 trusted. This one hands you the proof — and the checker that reads it shares no

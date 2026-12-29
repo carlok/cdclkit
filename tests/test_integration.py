@@ -101,6 +101,63 @@ class TestCLI(unittest.TestCase):
             self.assertIn("s VERIFIED", out)
             self.assertEqual(run_cli("check", self.php, path)[0], EXIT_UNSAT)
 
+    def write(self, name, text):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="ascii") as fh:
+            fh.write(text)
+        return path
+
+    def read(self, path):
+        with open(path, encoding="ascii") as fh:
+            return fh.read()
+
+    def test_check_writes_an_lrat_certificate(self):
+        """Clauses go by their place in the file, where the first is a tautology and
+        the second repeats a literal, neither of which the parser keeps."""
+        cnf = self.write("four.cnf", "p cnf 2 5\n1 -1 0\n1 2 1 0\n1 -2 0\n-1 2 0\n-1 -2 0\n")
+        proof = self.write("four.drat", "1 0\n0\n")
+        lrat = os.path.join(self.tmp, "four.lrat")
+        code, out = run_cli("check", cnf, proof, "--lrat", lrat)
+        self.assertEqual(code, EXIT_UNSAT)
+        self.assertIn(f"c LRAT certificate written to {lrat}", out)
+        self.assertEqual(self.read(lrat), "6 1 2 0 2 0\n6 d 1 2 0\n"
+                                          "7 1 0 6 3 0\n8 0 7 4 5 0\n")
+
+    def test_a_certificate_of_a_rejected_proof_is_called_incomplete(self):
+        cnf = self.write("two.cnf", "p cnf 2 2\n1 2 0\n1 -2 0\n")
+        proof = self.write("two.drat", "1 0\n-1 0\n0\n")
+        lrat = os.path.join(self.tmp, "two.lrat")
+        code, out = run_cli("check", cnf, proof, "--lrat", lrat)
+        self.assertEqual(code, EXIT_BAD_PROOF)
+        self.assertNotIn("certificate written", out)
+        self.assertIn(f"c LRAT certificate in {lrat} is incomplete", out)
+        self.assertEqual(self.read(lrat), "3 1 0 1 2 0\n")
+
+    def test_solve_writes_an_lrat_certificate_on_every_route(self):
+        from dratify import check_proof, parse_dimacs_file
+
+        cnf = self.write("taut.cnf", self.read(self.php).replace(
+            "p cnf 30 81\n", "p cnf 30 82\n1 -1 0\n"))
+        self.assertIn("\n1 -1 0\n", self.read(cnf))
+        for i, route in enumerate(((), ("--preprocess",), ("--adaptive",), ("-j", "2"))):
+            with self.subTest(route=route):
+                drat, lrat = (os.path.join(self.tmp, f"route{i}.{x}") for x in ("drat", "lrat"))
+                code, out = run_cli("solve", cnf, "--proof", drat, "--lrat", lrat,
+                                    "--no-model", *route)
+                self.assertEqual(code, EXIT_UNSAT)
+                self.assertIn("s VERIFIED", out)
+                self.assertIn(f"c LRAT certificate written to {lrat}", out)
+                want = io.StringIO()
+                check_proof(parse_dimacs_file(cnf), self.read(drat), lrat=want)
+                self.assertEqual(self.read(lrat), want.getvalue())
+
+    def test_a_certificate_implies_a_self_check(self):
+        lrat = os.path.join(self.tmp, "sat.lrat")
+        code, out = run_cli("solve", self.queens, "--lrat", lrat, "--no-model")
+        self.assertEqual(code, EXIT_SAT)
+        self.assertIn("c model verified against the input formula", out)
+        self.assertFalse(os.path.exists(lrat), "a satisfiable formula has no refutation")
+
     def test_checker_rejects_a_corrupted_proof_file(self):
         proof = os.path.join(self.tmp, "php2.drat")
         run_cli("solve", self.php, "--proof", proof, "--no-model")

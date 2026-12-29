@@ -17,6 +17,7 @@ Commands::
     solve FILE      solve a DIMACS CNF, optionally emitting and self-checking a proof
                     (--jobs N runs a parallel portfolio)
     check FILE PROOF  verify a DRAT proof against a formula
+                    (both can write an LRAT certificate for a verified checker)
     prep  FILE      preprocess only, write the reduced formula
     count FILE      enumerate models (with optional projection)
     opt   FILE      minimise the number of true literals among given variables
@@ -92,6 +93,8 @@ def _emit_model(model: Sequence[bool], out=None, per_line: int = 20) -> None:
 def cmd_solve(args) -> int:
     if args.conflicts is not None and args.conflicts < 0:
         raise ValueError(f"--conflicts must not be negative, got {args.conflicts}")
+    if args.lrat:       # the check of the proof is what writes the certificate
+        args.self_check = True
     f = parse_dimacs_file(args.file)
     print(f"c cdclkit :: {args.file}")
     print(f"c formula: {f.nvars} vars, {f.nclauses} clauses")
@@ -131,7 +134,7 @@ def cmd_solve(args) -> int:
         if proof_sink is not None and jobs > 1:
             print("c error: a proof cannot be logged from a parallel portfolio "
                   "(workers race and their steps interleave); drop -j or drop "
-                  "--proof/--self-check")
+                  "--proof/--self-check/--lrat")
             return EXIT_ERROR
         engine = _pick_engine()
         if engine is None:
@@ -247,14 +250,21 @@ def _finish_unsat(args, formula, mem_proof, writer) -> int:
               f"({writer.n_add} additions, {writer.n_del} deletions)")
     if mem_proof is not None:
         t0 = time.perf_counter()
-        res = check_proof(formula, mem_proof)
+        res = check_proof(formula, mem_proof, lrat=args.lrat)
         print(f"c proof self-check took {time.perf_counter()-t0:.3f}s "
               f"({len(mem_proof.steps)} steps)")
+        _report_lrat(args.lrat, res.ok)
         for line in res.report().splitlines():
             print(line)
         if not res.ok:
             return EXIT_BAD_PROOF
     return EXIT_UNSAT
+
+
+def _report_lrat(path, ok) -> None:
+    if path:
+        print(f"c LRAT certificate written to {path}" if ok else
+              f"c LRAT certificate in {path} is incomplete: the proof failed")
 
 
 def cmd_check(args) -> int:
@@ -263,8 +273,10 @@ def cmd_check(args) -> int:
         steps = parse_proof(fh.read())
     print(f"c checking {len(steps)} proof steps against {args.file}")
     t0 = time.perf_counter()
-    res = check_proof(f, steps, check_rat=not args.no_rat, apply_deletions=not args.keep_deleted)
+    res = check_proof(f, steps, check_rat=not args.no_rat,
+                      apply_deletions=not args.keep_deleted, lrat=args.lrat)
     print(f"c took {time.perf_counter()-t0:.3f}s")
+    _report_lrat(args.lrat, res.ok)
     print(res.report())
     return EXIT_UNSAT if res.ok else EXIT_BAD_PROOF
 
@@ -473,6 +485,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="keep the proof in memory and verify it before reporting "
                         "UNSAT; verify the model against the input before "
                         "reporting SAT")
+    s.add_argument("--lrat", metavar="FILE",
+                   help="write an LRAT certificate here, for a verified checker "
+                        "to check in turn (UNSAT only); implies --self-check")
     s.add_argument("--check-model", action="store_true",
                    help="verify the model against the input before reporting SAT")
     s.add_argument("--preprocess", action="store_true")
@@ -512,6 +527,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("proof")
     c.add_argument("--no-rat", action="store_true", help="RUP only")
     c.add_argument("--keep-deleted", action="store_true", help="ignore deletion lines")
+    c.add_argument("--lrat", metavar="FILE",
+                   help="write an LRAT certificate of the proof here, for a verified "
+                        "checker to check in turn")
     c.set_defaults(func=cmd_check)
 
     pr = sub.add_parser("prep", help="preprocess a formula")

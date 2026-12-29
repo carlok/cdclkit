@@ -570,6 +570,14 @@ fn py_solve_portfolio(
 }
 
 
+/// What a check gives back to Python, in the order `dratify` unpacks it.
+type Checked = (bool, String, u64, u64, u64, u64, u64, u64, i64, bool);
+
+fn checked(r: dratify::CheckResult) -> Checked {
+    (r.ok, r.reason, r.steps, r.rup_steps, r.rat_steps, r.deletions,
+     r.ignored_deletions, r.resolvents_checked, r.failed_step, r.reached_empty)
+}
+
 /// Check a DRAT proof against a formula.
 ///
 /// Returns the same shape `cdclkit.proof.CheckResult` carries, so the Python
@@ -584,13 +592,38 @@ fn py_check_proof(
     steps: Vec<(bool, Vec<u32>)>,
     check_rat: bool,
     apply_deletions: bool,
-) -> (bool, String, u64, u64, u64, u64, u64, u64, i64, bool) {
-    let r = py.detach(|| {
+) -> Checked {
+    checked(py.detach(|| {
         let mut c = dratify::Checker::new(nvars, &clauses, check_rat, apply_deletions);
         c.check(&steps)
+    }))
+}
+
+/// `check_proof` and an LRAT certificate of what it accepted, as text.
+///
+/// LRAT names a clause by its place in the DIMACS file, counting from 1. `left_out`
+/// has the places of those that are not in `clauses`, and `repeats` of those that
+/// are there without a literal the file repeats.
+#[pyfunction]
+#[pyo3(name = "check_proof_lrat")]
+#[pyo3(signature = (nvars, clauses, left_out, repeats, steps, check_rat = true, apply_deletions = true))]
+#[allow(clippy::too_many_arguments)]
+fn py_check_proof_lrat(
+    py: Python<'_>,
+    nvars: u32,
+    clauses: Vec<Vec<u32>>,
+    left_out: Vec<u64>,
+    repeats: Vec<u64>,
+    steps: Vec<(bool, Vec<u32>)>,
+    check_rat: bool,
+    apply_deletions: bool,
+) -> (Checked, String) {
+    let (r, lrat) = py.detach(|| {
+        let mut c = dratify::Checker::with_lrat(
+            nvars, &clauses, check_rat, apply_deletions, &left_out, &repeats);
+        (c.check(&steps), c.take_lrat())
     });
-    (r.ok, r.reason, r.steps, r.rup_steps, r.rat_steps, r.deletions,
-     r.ignored_deletions, r.resolvents_checked, r.failed_step, r.reached_empty)
+    (checked(r), lrat)
 }
 
 // -- literal helpers, exported so the encodings can be differentially tested --
@@ -646,6 +679,7 @@ fn cdclkit_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPreprocessor>()?;
     m.add_function(wrap_pyfunction!(py_solve_portfolio, m)?)?;
     m.add_function(wrap_pyfunction!(py_check_proof, m)?)?;
+    m.add_function(wrap_pyfunction!(py_check_proof_lrat, m)?)?;
     m.add_function(wrap_pyfunction!(py_neg, m)?)?;
     m.add_function(wrap_pyfunction!(py_var_of, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_neg, m)?)?;

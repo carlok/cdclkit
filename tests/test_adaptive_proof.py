@@ -162,10 +162,11 @@ class TestAdaptiveCLI(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cnf = pathlib.Path(d) / "php.cnf"
             cnf.write_text(PHP)
-            r = self._cli("solve", str(cnf), "--adaptive", "--self-check",
-                          "-j", "2")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("interleave", r.stdout)
+            for flags in (["--self-check"], ["--lrat", str(cnf) + ".lrat"]):
+                with self.subTest(flags=flags):
+                    r = self._cli("solve", str(cnf), "--adaptive", *flags, "-j", "2")
+                    self.assertEqual(r.returncode, 1)
+                    self.assertIn("interleave", r.stdout)
 
     # AGENTS.md said CDCLKIT_ENGINE selected the engine. Nothing read it, and
     # `--adaptive` picked native on its own whenever it was installed.
