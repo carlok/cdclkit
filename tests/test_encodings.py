@@ -15,6 +15,7 @@ the whole input space.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import itertools
 import pickle
@@ -1043,12 +1044,17 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
         "xor_gate out": lambda e, x, y: e.xor_gate(y, 0, out=x),
         "ite out": lambda e, x, y: e.ite(0, y, 2, out=x),
         "xor_chain": lambda e, x, y: e.xor_chain([y, x]),
+        "even": lambda e, x, y: e.xor_chain([y, x, y], False),
         "tseitin": lambda e, x, y: e.tseitin(("and", y, ("not", x))),
         "assert_expr": lambda e, x, y: e.assert_expr(("and", y, ("or", x, y))),
-        "pairwise": lambda e, x, y: e.at_most_one([y, x], "pairwise"),
-        "binary": lambda e, x, y: e.at_most_one([y, x], "binary"),
-        "commander": lambda e, x, y: e.at_most_one([y, y, y, x], "commander"),
+        "deep tree": lambda e, x, y: e.assert_expr(("or", y, ("and", y, ("xor", y, ("not", x))))),
+        "at most one": lambda e, x, y: e.at_most_one([y, x]),
+        "exactly one": lambda e, x, y: e.exactly_one([y, x]),
+        "pairwise": lambda e, x, y: e.amo_pairwise([y, x]),
+        "binary": lambda e, x, y: e.amo_binary([y, x]),
+        "commander": lambda e, x, y: e.amo_commander([y, y, y, x]),
         "sequential": lambda e, x, y: e.amk_sequential([y, x], 1),
+        "tree of totals": lambda e, x, y: e.amk_totalizer([y, x], 1),
         "none of them": lambda e, x, y: e.at_most_k([y, x], 0),
         "at most all": lambda e, x, y: e.at_most_k([y, x], 2),
         "at least none": lambda e, x, y: e.at_least_k([y, x], 0),
@@ -1058,8 +1064,11 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
         "exactly_k": lambda e, x, y: e.exactly_k([y, x], 1),
         "pb_leq": lambda e, x, y: e.pb_leq([1, 1], [y, x], 1),
         "pb_geq": lambda e, x, y: e.pb_geq([1, 1], [y, x], 1),
+        "assert_pb_leq": lambda e, x, y: e.assert_pb_leq([2, 1], [y, x], 1),
+        "assert_pb_geq": lambda e, x, y: e.assert_pb_geq([2, 1], [y, x], 1),
         "assert_pb_eq": lambda e, x, y: e.assert_pb_eq([2, 1], [y, x], 1),
         "totalizer": lambda e, x, y: Totalizer(e, [y, x]),
+        "a lower bound": lambda e, x, y: Totalizer(e, [y, x]).assert_at_least(1),
     }
 
     LOW, HIGH = [mk_lit(i) for i in range(4)], [mk_lit(i) for i in range(4, 8)]
@@ -1547,6 +1556,21 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
                     use(enc, neg(mk_lit(4)), mk_lit(0))
                 self.assertEqual((f.nvars, f.clauses), before)
 
+    def test_every_method_is_asked(self):
+        """One that is not in the table above may forget to check its literals."""
+        asked = set()
+
+        class Spy:
+            def __getattr__(self, name):
+                asked.add(name)
+                return lambda *args, **kwargs: None
+
+        for use in self.USERS.values():
+            with contextlib.suppress(TypeError):  # a Totalizer cannot count on a Spy
+                use(Spy(), 0, 2)
+        methods = {name for name, f in vars(Encoder).items() if callable(f) and name[0] != "_"}
+        self.assertEqual(methods - asked, {"new_var", "new_lit"})
+
     def test_a_boolvar_is_its_literal_whoever_asks(self):
         for name, use in self.USERS.items():
             with self.subTest(name):
@@ -1558,7 +1582,7 @@ class TestAVariableAlreadyTaken(unittest.TestCase):
     def test_a_python_bool_is_refused_whoever_asks(self):
         """True is the int 1, which is the literal "not variable 0"."""
         for name, use in self.USERS.items():
-            if name in ("tseitin", "assert_expr"):
+            if name in ("tseitin", "assert_expr", "deep tree"):
                 continue  # in a tree it is a constant
             for constant in (True, False):
                 with self.subTest(name, constant=constant):
@@ -1861,6 +1885,8 @@ class TestASubclassSeesEveryClause(unittest.TestCase):
             for how, enc in self._guarded():
                 with self.subTest(name, how=how):
                     build(enc)
+                    if name != "at most all" and name != "at least none":
+                        self.assertGreater(len(enc.formula.clauses), 0)
                     for clause in enc.formula.clauses:
                         self.assertIn(self.GUARD, clause)
 
@@ -2193,6 +2219,31 @@ class TestEveryLimit(unittest.TestCase):
                     check_against_spec(self, lambda e, xs: constrain(e.sink, xs, k, method),
                                        n, spec, f"{name} k={k} {method}")
 
+    def test_counters_called_directly(self):
+        """`at_most_k` decides the ends of the range itself, so they never got there."""
+        for n in range(5):
+            for k in range(-1, n + 2):
+                for name in ("amk_sequential", "amk_totalizer"):
+                    check_against_spec(self, lambda e, xs: getattr(e, name)(xs, k), n,
+                                       lambda b: sum(b) <= k, f"{name} k={k}")
+            for name in ("amo_pairwise", "amo_binary", "amo_commander"):
+                check_against_spec(self, lambda e, xs: getattr(e, name)(xs), n,
+                                   lambda b: sum(b) <= 1, name)
+
+    def test_two_literals(self):
+        check_against_spec(self, lambda e, xs: e.implies(*xs), 2, lambda b: b[0] <= b[1])
+        check_against_spec(self, lambda e, xs: e.equiv(*xs), 2, lambda b: b[0] == b[1])
+
+    def test_ite_follows_when_both_branches_agree(self):
+        """By propagation alone, which is what its two redundant clauses are for."""
+        for sign in (0, 1):
+            s = Solver(3)
+            c, t, e = (mk_lit(i) for i in range(3))
+            out = Encoder(s).ite(c, t, e)
+            for l in (t, e):
+                s.add_clause([l ^ sign])  # propagates, and decides nothing
+            self.assertEqual((s.value(c), s.value(out ^ sign)), (0, 1))
+
     def test_parities(self):
         for n, odd in itertools.product(range(5), (True, False)):
             check_against_spec(self, lambda e, xs: e.xor_chain(xs, odd), n,
@@ -2445,6 +2496,15 @@ class TestAModelTakesAnyIterable(unittest.TestCase):
         self.assertLess(clauses["all_different"], clauses["permutation"])
         self.assertEqual(clauses["permutation"] - clauses["all_different"],
                          {tuple(2 * (3 * x + v) for x in range(3)) for v in range(3)})
+
+    def test_a_permutation_with_values_to_spare_need_not_take_them(self):
+        from cdclkit.model import Model
+
+        m = Model()
+        xs = m.int_vars(2, range(3))
+        m.all_different_permutation(xs)
+        self.assertEqual({tuple(s[x] for x in xs) for s in m.solutions(project=xs)},
+                         set(itertools.permutations(range(3), 2)))
 
 
 class TestOptimiserReportsProgress(unittest.TestCase):
