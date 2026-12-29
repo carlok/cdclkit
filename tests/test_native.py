@@ -15,9 +15,15 @@ depends on the repo staying usable without a Rust toolchain.
 from __future__ import annotations
 
 import itertools
+import os
+import pathlib
 import random
+import subprocess
+import sys
+import tempfile
 import unittest
 
+import cdclkit
 from cdclkit import native
 from dratify.cnf import CNF
 from dratify.lits import from_dimacs, is_neg, mk_lit, neg, to_dimacs, var_of
@@ -42,14 +48,12 @@ class TestFallback(unittest.TestCase):
         else:
             with self.assertRaises(RuntimeError) as cm:
                 native.require()
-            self.assertIn("maturin", str(cm.exception))
+            self.assertIn("make native", str(cm.exception))
 
     def test_default_engine_is_python(self):
         self.assertEqual(native.engine_requested(), "python")
 
     def test_unknown_engine_is_rejected(self):
-        import os
-
         previous = os.environ.get("CDCLKIT_ENGINE")
         os.environ["CDCLKIT_ENGINE"] = "quantum"
         try:
@@ -60,6 +64,102 @@ class TestFallback(unittest.TestCase):
                 os.environ.pop("CDCLKIT_ENGINE", None)
             else:
                 os.environ["CDCLKIT_ENGINE"] = previous
+
+
+class TestAnEngineOfAnotherVersion(unittest.TestCase):
+    """`pip install -U cdclkit` leaves an old `cdclkit-native` in place, and pip sees
+    nothing wrong with that. The old engine lacks every fix made since, and up to 0.1.7 it
+    brings a checker that accepts refutations of satisfiable formulas."""
+
+    ENGINE = """\
+import os
+if "ENGINE_VERSION" in os.environ:
+    __version__ = os.environ["ENGINE_VERSION"]
+def used(name):
+    with open(os.environ["ENGINE_LOG"], "a") as f:
+        f.write(name + " ")
+def check_proof(*args, **kwargs):
+    used("check_proof")
+    raise AssertionError("the checker of the other engine ran")
+def __getattr__(name):
+    if not name.startswith("__"):
+        used(name)
+    raise AttributeError(name)
+"""
+
+    def _run(self, code: str, version: str | None, **env: str) -> tuple[str, str, str]:
+        """Output, errors, and what was used of a stand-in for the engine."""
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d, "cdclkit_native.py").write_text(self.ENGINE, encoding="utf-8")
+            log = pathlib.Path(d, "log")
+            log.touch()
+            here = str(pathlib.Path(cdclkit.__file__).parent.parent)
+            path = os.pathsep.join(filter(None, [d, here, os.environ.get("PYTHONPATH")]))
+            script = pathlib.Path(d, "script.py")  # a file, so that workers can be spawned
+            script.write_text(code, encoding="utf-8")
+            r = subprocess.run(
+                [sys.executable, str(script)], capture_output=True, text=True, timeout=120,
+                env={**os.environ, "PYTHONPATH": path, "ENGINE_LOG": str(log),
+                     **({"ENGINE_VERSION": version} if version else {}), **env})
+            self.assertEqual(r.returncode, 0, r.stderr[-800:])
+            return r.stdout, r.stderr, log.read_text(encoding="utf-8")
+
+    def test_it_is_left_alone_and_a_warning_says_so(self):
+        out, err, used = self._run(
+            "import cdclkit; from cdclkit import native\n"
+            "print(native.available(), native.module(), native.version())", "0.2.1")
+        self.assertEqual(out.split(), ["False", "None", "None"])
+        self.assertEqual(err.count("RuntimeWarning"), 1, err)
+        for part in ("cdclkit-native 0.2.1", f"cdclkit {cdclkit.__version__}",
+                     'pip install "cdclkit[native]"'):
+            self.assertIn(part, err)
+        self.assertEqual(used, "")
+
+    def test_a_module_that_names_no_version_is_left_alone_too(self):
+        """A folder that an uninstall left behind is one: it imports, and is empty."""
+        out, err, used = self._run(
+            "import cdclkit; from cdclkit import native; print(native.available())", None)
+        self.assertEqual(out.split(), ["False"])
+        self.assertEqual(err.count("RuntimeWarning"), 1, err)
+        self.assertEqual(used, "")
+
+    def test_asking_for_it_gives_the_reason(self):
+        out, _, used = self._run(
+            "from cdclkit import CNF, native\n"
+            "from cdclkit.pyeq import _solve_miter\n"
+            "for ask in (native.require, native.engine_requested,\n"
+            "            lambda: _solve_miter(CNF(1), 'native', None, False)):\n"
+            "    try: print('got', ask())\n"
+            "    except RuntimeError as e: print('refused:', e)", "0.2.1", CDCLKIT_ENGINE="native")
+        self.assertEqual(out.count("refused:"), 3, out)
+        self.assertEqual(out.count("cdclkit-native 0.2.1"), 3, out)
+        self.assertNotIn("maturin", out)
+        self.assertEqual(used, "")
+
+    def test_nothing_in_the_package_runs_it(self):
+        out, err, used = self._run(
+            "from cdclkit import MemoryProof, Solver, check_proof\n"
+            "from cdclkit.pipeline import solve_adaptive\n"
+            "from cdclkit.portfolio import solve_portfolio\n"
+            "from dratify.cnf import parse_dimacs\n"
+            "if __name__ == '__main__':\n"
+            "    f = parse_dimacs('p cnf 2 4\\n1 2 0\\n1 -2 0\\n-1 2 0\\n-1 -2 0\\n')\n"
+            "    r = solve_portfolio(f, jobs=2, want_proof=True)\n"
+            "    print(r.sat, r.engine)\n"
+            "    print(solve_adaptive(f).sat)\n"
+            "    p = MemoryProof(); s = Solver(proof=p); s.add_cnf(f)\n"
+            "    print(s.solve(), check_proof(f, p.steps).ok)", "0.2.1")
+        self.assertEqual(used, "")
+        self.assertEqual(out.split(), ["False", "python", "False", "False", "True"])
+        self.assertEqual(err.count("RuntimeWarning"), 1, "the workers repeat it:\n" + err)
+
+    def test_the_engine_of_this_version_is_used(self):
+        out, err, _ = self._run(
+            "import cdclkit; from cdclkit import native; from dratify.proof import native_implementation\n"
+            "print(native.version(), native.require() is native_implementation())",
+            cdclkit.__version__)
+        self.assertEqual(out.split(), [cdclkit.__version__, "True"])
+        self.assertEqual(err, "")
 
 
 @requires_native

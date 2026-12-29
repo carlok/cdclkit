@@ -106,7 +106,8 @@ Two rules learned the hard way, both worth re-reading before quoting a number:
 
 One number lives in `cdclkit/__init__.py`. `native/Cargo.toml` must match, and
 `tests/test_packaging.py` fails if they drift — they already did once, at
-1.0.0 against 0.1.0.
+1.0.0 against 0.1.0. cdclkit refuses an engine of another version, so after changing
+the number run `make native` again before `make test-native`.
 
 ```bash
 $EDITOR cdclkit/__init__.py native/Cargo.toml pyproject.toml   # the [native] extra pins it too

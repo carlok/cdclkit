@@ -138,7 +138,8 @@ jobs:
       # closer to what a user does.
       - run: cd native && maturin build --release --out dist
       - run: pip install native/dist/*.whl
-      - run: python -c "import cdclkit_native; print('native engine loaded')"
+      # an engine that cdclkit does not accept would have its tests skipped
+      - run: python -c "from cdclkit import native; print('native engine', native.require().__version__)"
       # the same suite against the Rust engine: it is bit-exact with Python,
       # and this is what would catch a divergence
       - run: python -m unittest discover -s tests

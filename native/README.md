@@ -8,7 +8,9 @@ pip install "cdclkit[native]"    # this is the one you want
 ```
 
 That pulls this package in and wires it up. Installing `cdclkit-native` on its
-own gives you a compiled module with nothing to drive it.
+own gives you a compiled module with nothing to drive it. Upgrade with
+`pip install -U "cdclkit[native]"` too: `cdclkit` only uses the engine of its own
+version, and with another one it warns and runs in Python.
 
 ## What it is
 
@@ -28,7 +30,7 @@ on its own, a caller asks for it.
 ## It also carries the proof checker
 
 The Rust DRAT checker from the [`dratify`](https://crates.io/crates/dratify)
-crate is embedded here. On import, this module registers itself with the
+crate is embedded here. `cdclkit` registers it with the
 [`dratify`](https://pypi.org/project/dratify/) Python package through its
 `register_native()` seam, so proof checking gets the Rust implementation too
 (~18x faster on large proofs) rather than only the solver.
