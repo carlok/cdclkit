@@ -7,6 +7,13 @@ that covers and what it does not.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-29
+
+An UNSAT answer can now come with an LRAT certificate, for a checker that has itself
+been proved correct. Everything else works as in 0.3.1. Upgrade with
+`pip install -U "cdclkit[native]"` if you use the native engine: cdclkit does not use
+an engine of another version.
+
 ### Added
 
 - **`cdclkit solve --lrat FILE` and `cdclkit check --lrat FILE` write an LRAT
