@@ -2232,11 +2232,23 @@ class TestEveryLimit(unittest.TestCase):
             "exactly one": lambda: enc.exactly_one([0, 2], "nope"),
             "at most k": lambda: enc.at_most_k([0, 2, 4], 1, "nope"),
             "at least k": lambda: enc.at_least_k([0, 2, 4], 2, "nope"),
-            "operator": lambda: enc.tseitin(("nand", 0, 2)),
             "weights": lambda: enc.pb_leq([1], [0, 2], 1),
         }.items():
             with self.subTest(name), self.assertRaises(ValueError):
                 use()
+
+    def test_a_tree_that_makes_no_sense_is_refused(self):
+        """`xor` and `iff` ignored a third operand, `not` a second one."""
+        f = CNF(3)
+        enc = Encoder(f)
+        for tree in ((), ("nand", 0, 2), ("not",), ("not", 0, 2), ("xor", 0, 2, 4),
+                     ("or", 0, ("xor", 2)), ("and", 0, ("iff", 0, 2, 4)), ("imp", 0, 2, 4),
+                     ("ite", 0, 2), ("ite", 0, 2, 4, 0)):
+            for encode in (enc.tseitin, enc.assert_expr):
+                with self.subTest(tree, encode=encode.__name__):
+                    with self.assertRaisesRegex(ValueError, "operator|operands"):
+                        encode(tree)
+        self.assertEqual((f.nvars, f.clauses), (3, []))
 
 
 class TestNegativeK(unittest.TestCase):

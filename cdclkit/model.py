@@ -235,6 +235,10 @@ class IntVar:
 
     def in_(self, values: Iterable[int]) -> _Tree:
         vals = set(values)
+        for v in vals:
+            if isinstance(v, (IntVar, _Constraint)):
+                raise TypeError(f"{v!r} is not a value. For one of several variables "
+                                f"write (x == y) | (x == z).")
         return _tree("or", *[l for v, l in zip(self.domain, self.lits) if v in vals])
 
     # -- order encoding ----------------------------------------------------

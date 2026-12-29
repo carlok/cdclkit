@@ -228,6 +228,12 @@ class TestWhatPythonWouldAnswerIsRefused(unittest.TestCase):
         x, y = self.x, self.y
         self._refused(comparison=lambda: x == (y == 1), tree=lambda: x == (y != 1))
 
+    def test_only_values_are_in_a_set_of_values(self):
+        """`x.in_([y])` was false for every `x` and `y`."""
+        x, y = self.x, self.y
+        self._refused(variable=lambda: x.in_([1, y]), comparison=lambda: x.in_([y == 1, 2]),
+                      tree=lambda: x.in_([y != self.z]))
+
 
 class TestReadingASolution(unittest.TestCase):
     """It is a list of values, and Python takes an index from either end."""

@@ -80,6 +80,10 @@ release workflow can no longer publish half a release. The `[native]` extra pins
   raise `ValueError`. So does an assumption over a variable the solver does not have,
   which was an `IndexError` and, from 0.2.0, left the solver refusing to answer. Reading
   a variable that the solution does not have is a `KeyError`, not an `IndexError`.
+- **An operand too many was ignored**, in every release so far: `("xor", a, b, c)` was
+  `("xor", a, b)`, and `iff`, `imp`, `ite` and `not` did the same. That is a `ValueError`
+  now. `x.in_([y])` over another `IntVar` was false for every `x` and `y`, and is a
+  `TypeError`.
 - **`-j N` ignored the search flags.** `cdclkit solve -j 2 --restart none` ran two
   workers on their own settings, and neither used `--restart none`. `--var-decay`,
   `--ccmin`, `--no-phase-saving`, `--rnd-freq` and `--seed` were dropped the same

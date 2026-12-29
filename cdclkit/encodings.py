@@ -296,12 +296,21 @@ class Encoder:
     def _output(self, out: Lit | None) -> int | None:
         return None if out is None else self._inputs((out,))[0]
 
+    #: The operators of a tree, with the number of operands of those that have one.
+    _OPERANDS = {"and": None, "or": None, "not": 1, "imp": 2, "iff": 2, "xor": 2, "ite": 3}
+
     def _expression(self, expr):
-        """The same for the leaves of a tree."""
+        """The same for the leaves of a tree, which has to make sense first."""
         leaves, stack = [], [expr]
         while stack:
             e = stack.pop()
             if isinstance(e, tuple):
+                op = e[0] if len(e) else None
+                if op not in self._OPERANDS:
+                    raise ValueError(f"unknown operator {op!r}")
+                if self._OPERANDS[op] not in (None, len(e) - 1):
+                    raise ValueError(
+                        f"{op!r} takes {self._OPERANDS[op]} operands; got {len(e) - 1}")
                 stack.extend(e[1:])
             elif not isinstance(e, bool):
                 leaves.append(e)
@@ -538,12 +547,11 @@ class Encoder:
             a = self._tseitin(expr[1], 0)
             b = self._tseitin(expr[2], 0)
             return self._xor(a, b)
-        if op == "ite":
-            c = self._tseitin(expr[1], 0)
-            t = self._tseitin(expr[2], polarity)
-            e = self._tseitin(expr[3], polarity)
-            return self._ite(c, t, e)
-        raise ValueError(f"unknown operator {op!r}")
+        # "ite": `_expression` has refused anything else
+        c = self._tseitin(expr[1], 0)
+        t = self._tseitin(expr[2], polarity)
+        e = self._tseitin(expr[3], polarity)
+        return self._ite(c, t, e)
 
     def _and_pol(self, lits: Sequence[int], polarity: int) -> int:
         lits = self._simplify_and(lits)
