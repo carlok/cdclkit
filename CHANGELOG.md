@@ -7,13 +7,16 @@ that covers and what it does not.
 
 ## [Unreleased]
 
-## [0.2.2] — 2026-12-28
+## [0.3.0] — 2026-12-29
 
 Combining comparisons of an `IntVar` no longer gives wrong answers, and neither
 does a constraint over a variable that an earlier one took for itself, or a clause
-added to a formula reduced under `Preprocessor.freeze`. Three command-line flags that
-were accepted and then ignored now take effect, and the release workflow can no longer
-publish half a release. The `[native]` extra pins `cdclkit-native` 0.2.2.
+added to a formula reduced under `Preprocessor.freeze`. A minor bump, because code that
+used to run now raises: mostly code that was getting a wrong answer, and a few cases that
+were right, which are listed. Three command-line flags that were accepted and then
+ignored now take effect, and the release workflow can no longer publish half a release.
+The `[native]` extra pins `cdclkit-native` 0.3.0. There was no 0.2.2 release: `main`
+carried that number for a month, and all it had is here.
 
 ### Fixed
 

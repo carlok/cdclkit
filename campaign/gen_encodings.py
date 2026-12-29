@@ -277,7 +277,7 @@ def _opt_ignores_direction(solver, soft, minimise=True, assumption_based=True, o
 
 
 def _opt_false_progress(solver, soft, minimise=True, assumption_based=True, on_improve=None):
-    """What `optimise` did until 0.2.2: false literals counted on the way to a maximum."""
+    """What `optimise` did until 0.3.0: false literals counted on the way to a maximum."""
     def tell(n, model):
         on_improve(n if minimise else len(soft) - n, model)
     return enc_mod.optimise(solver, soft, minimise, assumption_based, on_improve and tell)

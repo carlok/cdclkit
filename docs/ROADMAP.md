@@ -225,7 +225,7 @@ correctness bugs today; all of them are how a correctness bug would get in.
       job.)*
 - [x] **Coverage floor margin is 0.0 points** (75% against a floor of 75).
       Statement-only, no branch coverage. *(Enforced in CI since 0.1.3. The
-      percentage itself read about 12 points low until 0.2.2, because the
+      percentage itself read about 12 points low until 0.3.0, because the
       script imported the package before it started tracing. Floor 85 against
       89.5 in CI. Still statement-only.)*
 

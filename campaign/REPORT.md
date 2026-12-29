@@ -30,7 +30,7 @@ The encodings grid visited 1,551 of 1,551 cells, with 7 sign and order patterns 
 cell has exactly the combinatorial solution set, projected on the original variables. `optimise`
 always matched brute force. The preprocess-3 count moved by one between runs of the campaign
 (`parity-adaptive` 20 or 21), which was not investigated: winner-dependent counts are expected in the
-race, and no verdict differs. The preprocessing row is from a later run, for 0.2.2 (see "Fixed after
+race, and no verdict differs. The preprocessing row is from a later run, for 0.3.0 (see "Fixed after
 the campaign").
 
 Full suite at the end: `make test` 446 tests, OK, 1 skipped; native tests 46 run with none skipped;
@@ -101,7 +101,7 @@ from the command line is Critical, and the Bug line covers a library caller driv
 | mus-2, mus-3 | Note | A docstring overstated a cost, now fixed; `--method core --verify` exits 1 on a correct core that is not minimal, as its help now says. |
 | modelling-14, -15, -16 | Note | `proof_steps` differs by engine, and both replay; `solutions()` without `project` repeats solutions; `differential_solve` varies nothing with no cardinality constraint. Documented. |
 
-Fixed after the campaign, in 0.2.2: `-j` dropped the search flags, and `--adaptive` ignored
+Fixed after the campaign, in 0.3.0: `-j` dropped the search flags, and `--adaptive` ignored
 `--prep-rounds`. The encodings-4 fix covered a constraint's own inputs, not a later constraint's, which
 now raises `ValueError`. Combining comparisons of an `IntVar`, as in `(x == 3) & (y == 4)`, gave wrong
 answers. This campaign missed it, because its generator put only a `BoolVar` on the left of an operator.
