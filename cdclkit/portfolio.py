@@ -230,12 +230,13 @@ def _worker_native(index, nvars, clauses, cfg_kwargs, want_proof, budget=None):
 
     Each worker imports the native module independently -- under `spawn` the
     child is a fresh interpreter, so there is nothing to inherit. A worker that
-    cannot import it falls back to Python rather than failing the whole
-    portfolio, which keeps the dependency-free path working even here.
+    has none falls back to Python rather than failing the whole portfolio,
+    which keeps the dependency-free path working even here.
     """
-    try:
-        import cdclkit_native
-    except ImportError:
+    from . import native
+
+    cdclkit_native = native.module()
+    if cdclkit_native is None:
         return None
 
     from dratify.lits import from_dimacs
@@ -457,10 +458,9 @@ def _native_threaded(formula, cfgs, result, preprocess_workers=0,
     the payoff of the no-sharing decision, and it means the fastest
     configuration is also a certifying one.
     """
-    try:
-        import cdclkit_native
-    except ImportError:
-        return False
+    from . import native
+
+    cdclkit_native = native.module()
     if not hasattr(cdclkit_native, "solve_portfolio"):
         return False
 

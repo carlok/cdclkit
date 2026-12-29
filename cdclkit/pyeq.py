@@ -822,7 +822,7 @@ def _solve_miter(formula: CNF, engine: str, budget: int | None, want_proof: bool
 
         raise RuntimeError(
             "engine='native' was requested but the native engine is not "
-            "installed (pip install \"cdclkit[native]\"); use engine='auto' to "
+            "available (pip install \"cdclkit[native]\"); use engine='auto' to "
             "fall back to Python. " + native.build_hint())
     if engine in ("native", "auto") and _native_available():
         from . import native

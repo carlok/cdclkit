@@ -10,6 +10,9 @@ pip install cdclkit              # pure Python
 pip install "cdclkit[native]"    # plus the Rust engine, ~20x faster
 ```
 
+Upgrade the same way, `pip install -U "cdclkit[native]"`: `pip install -U cdclkit` leaves
+the old engine in place. cdclkit then warns and uses the Python one.
+
 Three packages, and no third-party code:
 [`cdclkit`](https://pypi.org/project/cdclkit/),
 [`dratify`](https://pypi.org/project/dratify/) (the proof checker, zero

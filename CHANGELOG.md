@@ -7,6 +7,26 @@ that covers and what it does not.
 
 ## [Unreleased]
 
+Upgrade with `pip install -U "cdclkit[native]"` if you use the native engine:
+`pip install -U cdclkit` does not touch it.
+
+### Fixed
+
+- **An old native engine stayed in use after an upgrade, and nothing said so.**
+  `pip install -U cdclkit` leaves `cdclkit-native` at the version it had, and
+  `pip check` finds nothing wrong. Until now such an engine was used like the right one.
+  0.1.7 and earlier bring a proof checker that accepts refutations of satisfiable
+  formulas, so `check_proof` could still do that with everything else up to date. With
+  0.2.1, constraints written straight to a native `Solver`, and formulas reduced by the
+  native `Preprocessor` under `freeze`, could still give the wrong answers that 0.3.0
+  fixed.
+  cdclkit now uses an engine of its own version only. With any other, importing it gives
+  a `RuntimeWarning` with both versions and the command to run, and the Python engine and
+  checker do the work: slower, with every fix. Asking for the native engine by name
+  (`CDCLKIT_ENGINE=native`, or `engine="native"` in `equivalent`) is an error that gives
+  the same reason. Code that imports `cdclkit_native` itself still gets whatever is
+  installed.
+
 ## [0.3.0] — 2026-12-29
 
 Combining comparisons of an `IntVar` no longer gives wrong answers, and neither

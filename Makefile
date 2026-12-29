@@ -49,6 +49,7 @@ native: venv
 
 test-native: 
 	@test -x $(VENV_PY) || (echo "run 'make native' first" && exit 1)
+	@$(VENV_PY) -c 'from cdclkit import native; native.require()'  # else its tests are skipped
 	$(VENV_PY) -m unittest discover -s tests
 
 clean-native:
