@@ -14,6 +14,7 @@ Preprocessing is the one place in the toolkit where the transformed formula is
 
 from __future__ import annotations
 
+import itertools
 import os
 import pathlib
 import random
@@ -188,6 +189,66 @@ class TestPreprocessing(unittest.TestCase):
         pre.freeze([0])
         red = pre.run()
         self.assertNotIn(0, [v for v, _ in pre.eliminated])
+
+    @staticmethod
+    def _reductions(f, frozen):
+        """What each engine reduces f to, keeping those variables."""
+        pre = Preprocessor(f)
+        pre.freeze(frozen)
+        yield "python", [list(c) for c in pre.run().clauses]
+        if native.available():
+            pre = native.require().Preprocessor(f.nvars)
+            for c in f.clauses:
+                pre.add_clause(c)
+            for v in frozen:
+                pre.freeze(v)
+            pre.run(3)
+            yield "native", [list(c) for c in pre.reduced()]
+
+    @staticmethod
+    def _loaded(nvars, clauses):
+        s = Solver(nvars)
+        for c in clauses:
+            s.add_clause(c)
+        return s
+
+    def test_a_frozen_variable_keeps_the_value_that_units_gave_it(self):
+        """`(x1)` was propagated away, and `(~x1)` added later found nothing against it."""
+        f = CNF(3)
+        a, b, c = (mk_lit(i) for i in range(3))
+        f.add([a])
+        f.add([a])
+        f.add([neg(a), b])
+        f.add([neg(b), c])
+        for engine, clauses in self._reductions(f, [0, 1]):
+            with self.subTest(engine):
+                self.assertEqual(clauses, [[a], [b]])
+                s = self._loaded(3, clauses)
+                self.assertTrue(s.solve())
+                self.assertEqual(s.model[:2], [True, True])
+                self.assertFalse(s.solve([neg(a)]))
+                self.assertFalse(s.solve([neg(b)]))
+
+    def test_a_clause_over_frozen_variables_can_come_later(self):
+        """So the two formulas have to agree on every assignment to those."""
+        rng = random.Random(fuzz_seed(20261230))
+        fixed = 0
+        for i in range(60):
+            f = random_cnf(rng, max_vars=7, ratio=rng.choice((1.0, 2.0, 3.0)))
+            for _ in range(rng.randrange(3)):
+                f.add([rng.randrange(2 * f.nvars)])
+            frozen = rng.sample(range(f.nvars), min(3, f.nvars))
+            whole = Solver(f.nvars)
+            whole.add_cnf(f)
+            fixed += any(whole.val[mk_lit(v)] != 0 for v in frozen)
+            for engine, clauses in self._reductions(f, frozen):
+                s = self._loaded(f.nvars, clauses)
+                for signs in itertools.product((False, True), repeat=len(frozen)):
+                    with self.subTest(i, engine=engine, signs=signs):
+                        a = [mk_lit(v, sign) for v, sign in zip(frozen, signs)]
+                        self.assertEqual(bool(s.ok and s.solve(a)),
+                                         bool(whole.ok and whole.solve(a)), f.to_dimacs())
+        self.assertGreater(fixed, 10)
 
     def test_unit_propagation_reduces_the_formula(self):
         f = CNF(3)

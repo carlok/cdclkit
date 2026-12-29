@@ -7,14 +7,91 @@ that covers and what it does not.
 
 ## [Unreleased]
 
-## [0.2.2] — 2026-11-26
+## [0.3.0] — 2026-12-29
 
-Two command-line flags that were accepted and then ignored now take effect, and
-the release workflow can no longer publish half a release. The `[native]` extra
-pins `cdclkit-native` 0.2.2.
+Combining comparisons of an `IntVar` no longer gives wrong answers, and neither
+does a constraint over a variable that an earlier one took for itself, or a clause
+added to a formula reduced under `Preprocessor.freeze`. A minor bump, because code that
+used to run now raises: mostly code that was getting a wrong answer, and a few cases that
+were right, which are listed. Three command-line flags that were accepted and then
+ignored now take effect, and the release workflow can no longer publish half a release.
+The `[native]` extra pins `cdclkit-native` 0.3.0. There was no 0.2.2 release: `main`
+carried that number for a month, and all it had is here.
 
 ### Fixed
 
+- **Combining comparisons of an `IntVar` gave wrong answers, in every release so
+  far.** `x == 2` was an int, the number of its literal, so `(x == 2) & (y == 2)`
+  was Python's `&` of two numbers, and the result was taken for a literal. With both
+  over 1 to 3 it is that of `x == 1`, so the one right answer never came out.
+  `|`, `^`, `>>` and `==` between comparisons went wrong the same way. So did
+  `x.is_(2)`, `x.ge(2)` and `x.le(2)`, and `x == y == z` kept only `y == z`. The
+  model solved, and nothing said so. A comparison added on its own was right, but for
+  the unsorted domains that 0.2.0 fixed. All constraints now combine with
+  `& | ^ >> ~ == !=` and `iff`.
+  **Refused now, where before they compiled to something else:** `and`, `or`, `not`
+  and chained comparisons on any constraint; `sum([x == 1, y == 1]) <= 1`, and `<=`
+  between constraints; `neg(a)`, `a >> 1` and `a & 1`, which work on the literal
+  `a.lit` and read 1 as a literal when `a` is a `BoolVar`. Its negation is `~a`. That
+  takes `b >> neg(p)` with it when `p` is the first variable of its model, because
+  `neg(p)` is then 1: write `b >> BoolVar(model, neg(p))`.
+- **A constraint could be about another constraint's variables, in every release so
+  far.** `at_most_k` over `x1` to `x4`, on a formula that declares nothing, takes
+  `x5` and up for its counter. A second one over the caller's own `x5` to `x8` was
+  then about that counter: 19 solutions where 121 are right. 0.2.0 made each
+  constraint safe from its own variables only. Two formulas with a counter each mixed
+  the same way in one `Solver`, since each takes the numbers after its own last one,
+  and so did a formula that grew after `optimise` had run on its solver. An `Encoder`,
+  the free functions and `Solver.add_cnf` now raise `ValueError` there. Create variables
+  first, with `new_var`, and start a second formula for the same solver from
+  `CNF(solver.nvars)`. A program that does gets the same clauses as before, but for the
+  second list below.
+  **Not caught**, for example:
+  - A clause added straight to the `CNF` or `Solver`, an assumption, and the `projection`
+    of `enumerate_models`.
+  - The variable behind a literal that a gate returned, which is the caller's to name.
+  - What was taken in a formula before it was written to a file and read back.
+  - A variable that a `Solver` has and that no clause names yet, when a formula that took
+    its number is loaded. Many programs give a solver all its variables first.
+  - A gate whose clauses were cut off by hand. Its `Encoder` still returns it.
+
+  **Refused although it worked:**
+  - A clause that names a taken variable on purpose, through `Encoder.add` or in a formula
+    of its own: one that blocks a whole model, or a copy of one that is there already. Add
+    it straight to the `Solver`, or to the `CNF` in which the variable was taken.
+    `optimise` over every variable of a solver is refused as well: pass it your own.
+  - A new variable of a formula whose `nvars` and `clauses` were cut back by hand. Go
+    back to a `copy()` made before, with a new `Encoder`.
+  - `add_cnf` into a solver that has clauses about the formula's taken variables
+    already, or has loaded another build of the same formula. A formula or a solver that
+    was pickled and read back counts as another build, and so does a deep copy of that.
+    Load it first, and once.
+  - A subclass whose `add` keeps the clauses for later, or writes them through another
+    `Encoder`. Write them to `self.sink.add`.
+- **A formula reduced under `Preprocessor.freeze` forgot what it was told**, in every
+  release so far and in both engines. A frozen variable is there for clauses that come
+  later. When a unit clause fixed one, that clause went away with the rest: `(x1)` was
+  reduced to nothing, and adding `(~x1)` to that was satisfiable. It now stays. No
+  command and no other function here freezes anything.
+- **A gate ignored `out` when its inputs alone decide it**, in every release so far.
+  `and_gate([a, ~a], out=x)` returned the constant false and left `x` free, and so did
+  a gate over no inputs, and `ite(c, t, t, out=x)`. Now `x` has the gate's value.
+- **`Model.all_different` over a generator added nothing**, in every release so far.
+  `all_different_permutation` raised `TypeError` there. Both take one now.
+- **`Encoder.and_gate` over a generator was the constant true**, in 0.2.0 and 0.2.1.
+  Every method that takes literals now accepts any iterable of them.
+- **A DIMACS literal in place of an internal one was misread, in every release so
+  far.** `CNF.add([-1])` has always raised `ValueError`. The Python `Solver` took
+  `add_clause([-1])` and `solve([-1])` to be about its last variable, and dropped
+  `[-1, -2]` as a tautology. An `Encoder` gate over -1 and -2 was the constant false.
+  `solution[-1]` and `Solver.value(-1)` were about the last variable. All of them now
+  raise `ValueError`. So does an assumption over a variable the solver does not have,
+  which was an `IndexError` and, from 0.2.0, left the solver refusing to answer. Reading
+  a variable that the solution does not have is a `KeyError`, not an `IndexError`.
+- **An operand too many was ignored**, in every release so far: `("xor", a, b, c)` was
+  `("xor", a, b)`, and `iff`, `imp`, `ite` and `not` did the same. That is a `ValueError`
+  now. `x.in_([y])` over another `IntVar` was false for every `x` and `y`, and is a
+  `TypeError`.
 - **`-j N` ignored the search flags.** `cdclkit solve -j 2 --restart none` ran two
   workers on their own settings, and neither used `--restart none`. `--var-decay`,
   `--ccmin`, `--no-phase-saving`, `--rnd-freq` and `--seed` were dropped the same
@@ -26,9 +103,52 @@ pins `cdclkit-native` 0.2.2.
   `solve_adaptive` takes `prep_rounds` (default 3), and the CLI passes it on. A
   negative count raises `ValueError`. Before, the native engine raised
   `OverflowError` and Python silently ran no rounds.
+- **`cdclkit solve --self-check` ignored `--proof`**, in every release so far. It
+  checked the proof, wrote no file and did not say so. It now does both.
+- **`cdclkit opt --maximise` printed its progress backwards**: "improved to" 4, 3, 2
+  and 1, then "optimum: 3". The optimum was right. `optimise(minimise=False)` passed
+  `on_improve` the number of false soft literals, and now passes the number it
+  returns.
 - `native/Cargo.toml` claimed Rust 1.70, but the locked pyo3 needs 1.85, so a
   source build of `cdclkit-native` always needed 1.85. The manifest now says 1.85,
   and CI builds with exactly that version.
+
+### Changed
+
+- **`x == 2`, `x.is_(2)`, `x.ge(2)` and `x.le(2)` are `BoolVar`s, where they were ints,
+  and so is `x != 2`, which was a tuple.** A model takes them as before. So do an
+  `Encoder`, `optimise` and `Solver.solve(assumptions)`, which now accept any `BoolVar`.
+  Where the number itself is needed, it is `x.ge(2).lit`: in a clause added straight to
+  a `CNF` or a `Solver`, and in arithmetic such as `model[l >> 1]`. `neg(x == 2)` is
+  written `~(x == 2)`. Each of these raises `TypeError` until it is changed. So do
+  `sorted` on comparisons, and `in` that looks for one in a list and does not find it
+  first. A set or a dict finds `x == 2` again. It raises `TypeError` when it has to
+  compare the `BoolVar`s of two models, or two trees, such as `a & b` or, between
+  `IntVar`s, `x == y`.
+- No constraint has a truth value, but for `a == a`, which a set relies on. A tree was a
+  tuple and so always true: write `if c is not None:` for `if c:`.
+- An `Encoder` refuses `True` and `False` in a list of literals. They are the ints 1
+  and 0, and were read as literals of variable 0. In an expression tree they are
+  still constants.
+- `Totalizer.outputs` cannot be assigned to.
+- One encoding no longer calls the public gate of another. A subclass that overrides
+  `and_gate`, `xor_gate`, `ite`, `true_lit`, `tseitin`, `pb_leq` or `amo_pairwise` changes
+  the calls to it, and no longer the constraints that are made of such gates. `add` still
+  sees every clause, and `new_lit` every new variable but the one that is always true.
+- The check costs a small constraint up to 2 µs. A gate takes up to 30% longer. The
+  smallest ones, such as an implication or `exactly_one` of two, take up to about twice
+  as long. A large counter takes what it did in 0.2.1, within 10%, and solving is not
+  affected. A formula remembers every variable that a constraint took, even when its
+  clauses are deleted, and so does each copy of it. That is 50 to 200 bytes a variable: up
+  to a third more memory for a formula with counters, half more for one of small gates,
+  and a tenth more for a solver.
+- `Preprocessor.run` returns a formula with the names of the original.
+
+### Tests
+
+- The coverage script imported the package before it started tracing, so no `def`,
+  `class` or constant could count as covered. It printed 80% where 92% was true. It
+  now starts first, fails when a test fails, and has a floor of 85% (it was 75%).
 
 ### Release
 
@@ -56,10 +176,6 @@ The soundness campaign's open findings (`campaign/findings/STATUS.md`) are uncha
   `Model.solutions()` without `project` repeats user-level solutions (modelling-15).
   `differential_solve` varies nothing on a model with no cardinality constraint
   (modelling-16). The docstrings say so.
-- The encodings-4 fix covers a constraint's own inputs but not a later
-  constraint's. A later constraint over a variable that an earlier one took as an
-  auxiliary still collides with it. Declare inputs with `new_var` before encoding
-  over them.
 
 ## [0.2.1] — 2026-11-09
 

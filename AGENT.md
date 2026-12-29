@@ -28,7 +28,7 @@ it when you change `cdclkit/` or tests.
 python -m unittest discover -s tests -v
 python tests/coverage_report.py
 # same check as CI (use the floor documented in coverage_report.py):
-python tests/coverage_report.py --min 75
+python tests/coverage_report.py --min 85
 ```
 
 **Always try to increase test coverage** when you add or change behaviour. Do

@@ -80,6 +80,27 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(code, EXIT_UNSAT)
         self.assertIn("s VERIFIED", out)
 
+    def test_a_proof_file_is_written_with_a_self_check_too(self):
+        """--self-check kept the proof in memory, and --proof was forgotten."""
+        def solve(name, *flags):
+            path = os.path.join(self.tmp, name)
+            code, out = run_cli("solve", self.php, "--proof", path, "--no-model", *flags)
+            self.assertEqual(code, EXIT_UNSAT)
+            self.assertIn(f"c proof written to {path}", out)
+            with open(path, encoding="ascii") as fh:
+                return path, fh.read(), out
+
+        for i, route in enumerate(((), ("--preprocess",), ("--adaptive",))):
+            with self.subTest(route=route):
+                _, alone, _ = solve(f"alone{i}.drat", *route)
+                _, both, out = solve(f"both{i}.drat", "--self-check", *route)
+                self.assertIn("s VERIFIED", out)
+                self.assertEqual(both, alone)
+        with self.subTest(route="-j 2"):    # whichever worker wins
+            path, _, out = solve("both-j.drat", "--self-check", "-j", "2")
+            self.assertIn("s VERIFIED", out)
+            self.assertEqual(run_cli("check", self.php, path)[0], EXIT_UNSAT)
+
     def test_checker_rejects_a_corrupted_proof_file(self):
         proof = os.path.join(self.tmp, "php2.drat")
         run_cli("solve", self.php, "--proof", proof, "--no-model")
@@ -120,6 +141,20 @@ class TestCLI(unittest.TestCase):
         code, out = run_cli("opt", cnf)
         self.assertEqual(code, EXIT_SAT)
         self.assertIn("optimum: 2", out)
+
+    def test_opt_progress_ends_at_the_optimum(self):
+        """`--maximise` printed the number of false literals: 4, 3, 2, 1, then 3."""
+        cnf = os.path.join(self.tmp, "opt.cnf")
+        with open(cnf, "w", encoding="ascii") as fh:
+            fh.write("p cnf 4 2\n-1 -2 0\n3 4 0\n")
+        for flags, best in (([], 1), (["--maximise"], 3)):
+            with self.subTest(flags=flags):
+                code, out = run_cli("opt", cnf, *flags)
+                self.assertEqual(code, EXIT_SAT)
+                seen = [int(line.split()[-1]) for line in out.splitlines()
+                        if line.startswith(("c improved to", "c optimum:"))]
+                self.assertEqual(seen[-2:], [best, best])
+                self.assertEqual(seen[:-1], sorted(seen[:-1], reverse=not flags))
 
     def test_mus_command(self):
         cnf = os.path.join(self.tmp, "broken.cnf")

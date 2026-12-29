@@ -324,7 +324,8 @@ impl PyClauseDb {
 ///
 /// Deliberately mirrors `cdclkit.solver.Solver` so the two can be compared
 /// bit-for-bit while the port is intentionally faithful.
-#[pyclass(name = "Solver")]
+// `dict`, because an `Encoder` keeps on its solver which variables it took.
+#[pyclass(name = "Solver", dict)]
 pub struct PySolver {
     inner: solver::Solver,
 }

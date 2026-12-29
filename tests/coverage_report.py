@@ -8,10 +8,9 @@ Run:  python3 tests/coverage_report.py
 longer under it than it does normally.  That is fine for a number reported
 occasionally; it is not something to put in a commit hook.
 
-The report distinguishes *executable* lines from blank lines, comments,
-docstrings and `def`/`class` headers, which `trace` counts inconsistently --
-the numbers below count a line as coverable only when it is the first line of a
-statement inside a function or module body.
+The report counts statements: a line is coverable when a statement starts on it,
+so blank lines, comments and docstrings are out. A `def`, a `class` and a
+constant are statements too, and importing the module covers them.
 """
 
 from __future__ import annotations
@@ -45,25 +44,35 @@ def statement_lines(path: pathlib.Path) -> set[int]:
 
 #: Below the measured number with real margin. Raise it when coverage rises;
 #: never lower it to make a red build green -- a drop needs tests, not a
-#: smaller number.
-FLOOR = 75.0
+#: smaller number. CI has no native engine and measures 90%; with it, 92%.
+FLOOR = 85.0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # A default of 0.0 combined with `if args.min:` meant the floor was off
-    # unless someone remembered the flag, and CI never passed one -- so the 75%
-    # this repository documents as a floor was enforced nowhere. It is a real
+    # unless someone remembered the flag, and CI never passed one -- so the floor
+    # this repository documents was enforced nowhere. It is a real
     # default now, and the guard tests against None rather than truthiness.
     ap.add_argument("--min", type=float, default=FLOOR, metavar="PCT",
                     help=f"exit non-zero below this (default {FLOOR:.0f})")
     args = ap.parse_args()
 
     tracer = trace.Trace(count=1, trace=0, ignoredirs=[sys.prefix, sys.exec_prefix])
-    loader = unittest.TestLoader()
-    suite = loader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
     runner = unittest.TextTestRunner(verbosity=0, stream=open(os.devnull, "w"))
-    tracer.runfunc(runner.run, suite)
+
+    def run() -> unittest.TestResult:
+        # Discovery imports the package, and that is when a `def`, a `class` and a
+        # constant run. It used to come before the tracer, so they counted as
+        # statements that nothing covered: 80% was printed where 92% was true.
+        return runner.run(unittest.TestLoader().discover(
+            str(ROOT / "tests"), top_level_dir=str(ROOT)))
+
+    result = tracer.runfunc(run)
+    if not result.wasSuccessful():
+        print(f"c FAIL: {len(result.failures)} failures and {len(result.errors)} errors, "
+              f"and the coverage of a red suite means nothing")
+        return 1
 
     counts = tracer.results().counts
     hit: dict[str, set[int]] = {}

@@ -96,13 +96,9 @@ def cmd_solve(args) -> int:
     print(f"c cdclkit :: {args.file}")
     print(f"c formula: {f.nvars} vars, {f.nclauses} clauses")
 
-    proof_sink = None
-    mem_proof = None
-    if args.self_check:
-        mem_proof = MemoryProof()
-        proof_sink = mem_proof
-    elif args.proof:
-        proof_sink = ProofWriter(args.proof)
+    writer = ProofWriter(args.proof) if args.proof else None
+    mem_proof = MemoryProof() if args.self_check else None
+    proof_sink = mem_proof if mem_proof is not None else writer
 
     original = f.copy() if (args.self_check or args.check_model) else None
 
@@ -160,7 +156,7 @@ def cmd_solve(args) -> int:
         # The proof covers preprocessing *and* the search, so it is checked
         # against the original formula, not the reduced one.
         return _finish_unsat(args, original if original is not None else f,
-                             mem_proof, proof_sink)
+                             mem_proof, writer)
 
     jobs = args.jobs
     if jobs is not None and jobs > 1:
@@ -201,7 +197,7 @@ def cmd_solve(args) -> int:
         return _finish_sat(args, s.model, pre, original)
 
     print("s UNSATISFIABLE")
-    return _finish_unsat(args, original, mem_proof, proof_sink)
+    return _finish_unsat(args, original, mem_proof, writer)
 
 
 def _finish_sat(args, model, pre, original) -> int:
@@ -231,8 +227,8 @@ def _finish_sat(args, model, pre, original) -> int:
     return EXIT_SAT
 
 
-def _finish_unsat(args, formula, mem_proof, proof_sink) -> int:
-    """Self-check or write out the proof, then report.
+def _finish_unsat(args, formula, mem_proof, writer) -> int:
+    """Write out the proof, self-check it, or both, then report.
 
     Shared by the ordinary and the adaptive paths. It was inline in one of
     them, which is how the adaptive path came to skip it entirely: the flag
@@ -242,6 +238,13 @@ def _finish_unsat(args, formula, mem_proof, proof_sink) -> int:
     preprocesses, its steps are logged first, so the combined proof is a
     refutation of what the user handed in rather than of the reduced formula.
     """
+    if writer is not None:
+        if mem_proof is not None:       # the steps went there for the self-check
+            for kind, lits in mem_proof.steps:
+                (writer.delete if kind == "d" else writer.add)(lits)
+        writer.close()
+        print(f"c proof written to {args.proof} "
+              f"({writer.n_add} additions, {writer.n_del} deletions)")
     if mem_proof is not None:
         t0 = time.perf_counter()
         res = check_proof(formula, mem_proof)
@@ -251,10 +254,6 @@ def _finish_unsat(args, formula, mem_proof, proof_sink) -> int:
             print(line)
         if not res.ok:
             return EXIT_BAD_PROOF
-    elif isinstance(proof_sink, ProofWriter):
-        proof_sink.close()
-        print(f"c proof written to {args.proof} "
-              f"({proof_sink.n_add} additions, {proof_sink.n_del} deletions)")
     return EXIT_UNSAT
 
 

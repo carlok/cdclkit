@@ -79,7 +79,10 @@ Cross-validation against the reference checker, 10 proofs from two solvers:
       with the 0/105 result stated.
 - [x] **kissat number**: moves to `BENCHMARKS.md` with its caveats.
 
-### Built and awaiting publication
+### Built, and since published
+
+`dratify` is on PyPI and crates.io, `cdclkit` on PyPI. As it stood when this was
+written:
 
 Both distributions exist, are tested, and are cross-validated against
 `drat-trim`. Neither is a name squat -- they work.
@@ -221,8 +224,10 @@ correctness bugs today; all of them are how a correctness bug would get in.
       The pipeline one is a fallback test, so running without native is its
       job.)*
 - [x] **Coverage floor margin is 0.0 points** (75% against a floor of 75).
-      Statement-only, no branch coverage. *(Floor 72 against 75.9, enforced
-      in CI since 0.1.3. Still statement-only.)*
+      Statement-only, no branch coverage. *(Enforced in CI since 0.1.3. The
+      percentage itself read about 12 points low until 0.3.0, because the
+      script imported the package before it started tracing. Floor 85 against
+      89.5 in CI. Still statement-only.)*
 
 **Done when:** the bit-exactness suite exercises clause reduction, rephasing and
 restart blocking; `brute.py` has an independent oracle; and no test can pass
@@ -238,7 +243,7 @@ without testing something.
       packages here; `dratify` also publishes the crate to crates.io the same
       way. Nothing to rotate anywhere.
 - [x] Make the repo public. Apache-2.0.
-- [x] Tag a signed release; pushing a `v*` tag runs the suite on the tagged
+- [x] Tag a release; pushing a `v*` tag runs the suite on the tagged
       commit, refuses a tag naming another version, and publishes both
       packages (see `docs/RELEASING.md`).
 - [x] Sigstore attestations on the wheels. They had been there all along:

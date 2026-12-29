@@ -45,88 +45,143 @@ __all__ = ["Model", "BoolVar", "IntVar", "Solution"]
 
 def _no_truth_value(self):
     raise TypeError(
-        f"{self!r} has no truth value until the model is solved. `a and b` and "
-        f"`not a` are evaluated by Python and never reach the model: write "
-        f"`a & b`, `a | b` and `~a`.")
+        f"{self!r} has no truth value until the model is solved. `a and b`, `not a`, "
+        f"`x == y == z` and `a in [b]` are evaluated by Python and never reach the "
+        f"model: write `a & b`, `a | b`, `~a` and `(x == y) & (y == z)`.")
 
 
-class _Comparison(tuple):
-    """`a == b` on booleans: an expression tree that refuses to be a truth value.
+def _not_a_number(self, other):
+    raise TypeError(
+        f"{self!r} is a constraint, not a number: to count constraints use "
+        f"Model.at_most_k, exactly_k or sum_leq, and for implication `a >> b`. "
+        f"A clause of a CNF or a Solver takes literals: give it `x.lit`.")
 
-    A plain tuple is always truthy, so `a in [b]` would answer True and carry on.
+
+class _Constraint:
+    """The operators of everything that can be true or false in a model.
+
+    `& | ^ >> ~ == !=` and `iff` build expression trees. Whatever Python would
+    answer by itself is refused, because that answer never reaches the model:
+    `a and b` is plain `b`, and `add(a == b)` was `add(False)` while `==` was
+    Python's identity test. `a == 1` is refused too, as it could mean the literal
+    1 or the value True. On the left of an operator only a Python bool is taken:
+    `a == 1 & b` is `a == (1 & b)`.
     """
 
     __slots__ = ()
 
+    __bool__ = _no_truth_value
+    __lt__ = __le__ = __gt__ = __ge__ = _not_a_number
+    __add__ = __radd__ = __mul__ = __rmul__ = _not_a_number
+
+    def __invert__(self):
+        return _tree("not", self)
+
+    def _with(self, op: str, other) -> _Tree:
+        """`self op other`, where `other` can be a raw literal, but not 1.
+
+        `neg(l)` is `l ^ 1`, a literal's variable is `l >> 1` and its sign `l & 1`. On
+        a constraint each of them would quietly take 1 for the literal "not variable 0".
+        """
+        if type(other) is int and other == 1:
+            raise TypeError(
+                f"{self!r} is a constraint, and neg(), `^ 1`, `>> 1`, `& 1` and `| 1` are "
+                f"for literals: write `~a` to negate it, and `a.lit` for the literal of a "
+                f"BoolVar. The literal 1 itself, \"not\" the first variable of a model, is "
+                f"BoolVar(model, 1) here.")
+        return _tree(op, self, other)
+
+    def __and__(self, other):
+        return self._with("and", other)
+
+    def __rand__(self, other):
+        return _tree("and", other, self) if isinstance(other, bool) else NotImplemented
+
+    def __or__(self, other):
+        return self._with("or", other)
+
+    def __ror__(self, other):
+        return _tree("or", other, self) if isinstance(other, bool) else NotImplemented
+
+    def __xor__(self, other):
+        return self._with("xor", other)
+
+    def __rxor__(self, other):
+        return _tree("xor", other, self) if isinstance(other, bool) else NotImplemented
+
+    def __rshift__(self, other):  # implication: a >> b
+        return self._with("imp", other)
+
+    def __rrshift__(self, other):
+        return _tree("imp", other, self) if isinstance(other, bool) else NotImplemented
+
+    def iff(self, other):
+        return _tree("iff", self, other)
+
+    def _comparable(self, other):
+        if isinstance(other, (_Constraint, bool)):
+            return other
+        raise TypeError(f"cannot compare {self!r} with {other!r}: use a BoolVar, "
+                        f"another constraint, True or False")
+
+    def __eq__(self, other):  # type: ignore[override]
+        return _tree("iff", self, self._comparable(other))
+
+    def __ne__(self, other):  # type: ignore[override]
+        return _tree("xor", self, self._comparable(other))
+
+
+class _Tree(_Constraint, tuple):
+    """An expression as the encoder takes it: `(operator, operand, ...)`.
+
+    A plain tuple is always truthy, so `p and q` was `q` for any tree `p`. It also
+    adds, repeats and compares as a sequence.
+    """
+
+    __slots__ = ()
+
+    __hash__ = tuple.__hash__
+
     def __bool__(self):
-        raise TypeError(
-            "a comparison of model variables is a constraint, not a truth value: "
-            "pass it to Model.add()")
+        # `a == a`: how a set or a dict finds `x == 3` again, a new BoolVar each time
+        if self[0] == "iff" and type(self[1]) is type(self[2]) is int and self[1] == self[2]:
+            return True
+        return _no_truth_value(self)
 
 
-class BoolVar:
-    """A boolean, with operators that build expression trees for Tseitin.
+def _tree(op: str, *operands) -> _Tree:
+    return _Tree((op, *[x.lit if isinstance(x, BoolVar) else x for x in operands]))
 
-    `==` and `!=` build trees too, as they do on :class:`IntVar`. Without them
-    `a == b` was Python's identity test, and `add(a == b)` was `add(False)`.
-    Anything but a boolean on the other side is refused, because `a == 1` could
-    mean the literal 1 or the value True. Truth testing is refused for the same
-    reason: `a and b` would otherwise be plain `b`.
+
+class BoolVar(_Constraint):
+    """A boolean of the model: a variable, its negation, or `x == 3` on an IntVar.
+
+    `lit` is its literal. An Encoder, `optimise` and an assumption take the BoolVar
+    itself, but a clause added straight to a CNF or a Solver needs the literal.
     """
 
     __slots__ = ("lit", "model", "name")
-
-    __bool__ = _no_truth_value
 
     def __init__(self, model: "Model", lit: int, name: str = "") -> None:
         self.model = model
         self.lit = lit
         self.name = name
 
-    # expression building -- the results are plain tuples the Encoder speaks
     def __invert__(self):
         return BoolVar(self.model, neg(self.lit), f"~{self.name}")
 
-    def __and__(self, other):
-        return ("and", self.lit, _as_expr(other))
-
-    def __or__(self, other):
-        return ("or", self.lit, _as_expr(other))
-
-    def __xor__(self, other):
-        return ("xor", self.lit, _as_expr(other))
-
-    def __rshift__(self, other):  # implication: a >> b
-        return ("imp", self.lit, _as_expr(other))
-
-    def iff(self, other):
-        return ("iff", self.lit, _as_expr(other))
-
-    def _other(self, other):
-        if isinstance(other, (BoolVar, bool)):
-            return _as_expr(other)
-        raise TypeError(f"cannot compare {self!r} with {other!r}: use a BoolVar, "
-                        f"True or False")
-
-    def __eq__(self, other):  # type: ignore[override]
-        return _Comparison(("iff", self.lit, self._other(other)))
-
-    def __ne__(self, other):  # type: ignore[override]
-        return _Comparison(("xor", self.lit, self._other(other)))
+    def _comparable(self, other):
+        if isinstance(other, BoolVar) and other.model is not self.model:
+            raise TypeError(f"{self!r} and {other!r} belong to two models")
+        return super()._comparable(other)
 
     def __hash__(self):
-        return id(self)
+        # Its literal's, so that a lookup among literals gets as far as `==`, which
+        # refuses, and does not quietly find nothing.
+        return hash(self.lit)
 
     def __repr__(self) -> str:
         return f"BoolVar({self.name or self.lit})"
-
-
-def _as_expr(x):
-    """A BoolVar as its literal; anything else is already an expression.
-
-    That includes `True` and `False`, which `Encoder.tseitin` takes as constants.
-    """
-    return x.lit if isinstance(x, BoolVar) else x
 
 
 class IntVar:
@@ -135,6 +190,9 @@ class IntVar:
     The domain is a set, whatever iterable it came in: it is sorted, because the
     order ladder is only an order when it ascends, and repeats are dropped, because
     a value needs exactly one literal for `is_` to find.
+
+    `x == 3`, `x != 3`, `x.is_(3)`, `x.ge(3)` and `x.le(3)` are BoolVars. Against
+    another IntVar, `==` and `!=` build an expression tree.
     """
 
     __slots__ = ("model", "domain", "lits", "name", "ge_lits")
@@ -149,31 +207,39 @@ class IntVar:
         self.ge_lits: list[int] | None = None
         model.enc.exactly_one(self.lits)
 
-    def is_(self, value: int) -> int:
-        """Literal for ``self == value`` (a false constant if out of domain)."""
+    def _value_lit(self, value: int) -> int:
         try:
             return self.lits[self.domain.index(value)]
         except ValueError:
             return self.model.enc.false_lit
 
+    def is_(self, value: int) -> BoolVar:
+        """``self == value``, which is false for a value out of the domain."""
+        return BoolVar(self.model, self._value_lit(value), f"{self.name}=={value}")
+
     def __eq__(self, other):  # type: ignore[override]
         if isinstance(other, IntVar):
-            return ("and", *[
-                ("iff", self.is_(v), other.is_(v)) for v in set(self.domain) | set(other.domain)
+            return _tree("and", *[
+                ("iff", self._value_lit(v), other._value_lit(v))
+                for v in set(self.domain) | set(other.domain)
             ])
         return self.is_(other)
 
     def __ne__(self, other):  # type: ignore[override]
         if isinstance(other, IntVar):
-            return ("and", *[
-                ("not", ("and", self.is_(v), other.is_(v)))
+            return _tree("and", *[
+                ("not", ("and", self._value_lit(v), other._value_lit(v)))
                 for v in set(self.domain) & set(other.domain)
             ])
-        return ("not", self.is_(other))
+        return ~(self == other)
 
-    def in_(self, values: Iterable[int]) -> tuple:
+    def in_(self, values: Iterable[int]) -> _Tree:
         vals = set(values)
-        return ("or", *[self.is_(v) for v in self.domain if v in vals])
+        for v in vals:
+            if isinstance(v, (IntVar, _Constraint)):
+                raise TypeError(f"{v!r} is not a value. For one of several variables "
+                                f"write (x == y) | (x == z).")
+        return _tree("or", *[l for v, l in zip(self.domain, self.lits) if v in vals])
 
     # -- order encoding ----------------------------------------------------
 
@@ -198,16 +264,22 @@ class IntVar:
         self.ge_lits = ge
         return ge
 
-    def ge(self, value: int) -> int:
-        """Literal for ``self >= value``."""
+    def _ge_lit(self, value: int) -> int:
         ge = self.build_order()
         for i, v in enumerate(self.domain):
             if v >= value:
                 return ge[i]
         return self.model.enc.false_lit
 
-    def le(self, value: int) -> int:
-        return neg(self.ge(value + 1)) if value + 1 <= max(self.domain) else self.model.enc.true_lit
+    def ge(self, value: int) -> BoolVar:
+        """``self >= value``."""
+        return BoolVar(self.model, self._ge_lit(value), f"{self.name}>={value}")
+
+    def le(self, value: int) -> BoolVar:
+        """``self <= value``."""
+        lit = (neg(self._ge_lit(value + 1)) if value + 1 <= max(self.domain)
+               else self.model.enc.true_lit)
+        return BoolVar(self.model, lit, f"{self.name}<={value}")
 
     def __repr__(self) -> str:
         return f"IntVar({self.name}, {self.domain[0]}..{self.domain[-1]})"
@@ -225,6 +297,12 @@ class Solution:
         self.bits = list(bits)
 
     def _lit(self, l: int) -> bool:
+        if l < 0:
+            raise ValueError(
+                f"internal literals are non-negative; got {l} "
+                "(use from_dimacs for signed input)")
+        if l >> 1 >= len(self.bits):
+            raise KeyError(f"this solution has no variable {l >> 1}: was it made later?")
         return self.bits[l >> 1] != bool(l & 1)
 
     def __getitem__(self, var):
@@ -303,12 +381,14 @@ class Model:
 
     def add(self, expr) -> None:
         """Assert an expression (a tree, a literal, or a BoolVar)."""
-        self.enc.assert_expr(_as_expr(expr))
+        self.enc.assert_expr(expr)
 
-    def add_clause(self, lits: Iterable[int]) -> None:
-        self.enc.add([self.enc.tseitin(_as_expr(l)) for l in lits])
+    def add_clause(self, lits: Iterable) -> None:
+        """Assert that one of ``lits`` holds, each of them anything `add` takes."""
+        trees = [self.enc._expression(l) for l in lits]
+        self.enc._add([self.enc._tseitin(t, 0) for t in trees])
 
-    def all_different(self, variables: Sequence[IntVar]) -> None:
+    def all_different(self, variables: Iterable[IntVar]) -> None:
         """Pairwise-distinct, encoded value by value.
 
         For each value, at most one variable takes it -- which is exactly an
@@ -317,21 +397,24 @@ class Model:
         is strictly stronger propagation than pairwise ``x != y`` clauses and
         uses fewer clauses once the domain is larger than a handful.
         """
-        values = sorted({v for x in variables for v in x.domain})
+        xs = list(variables)
+        values = sorted({v for x in xs for v in x.domain})
         for val in values:
-            lits = [x.is_(val) for x in variables if val in x.domain]
+            lits = [x._value_lit(val) for x in xs if val in x.domain]
             if len(lits) > 1:
                 self.enc.at_most_one(lits)
 
-    def all_different_permutation(self, variables: Sequence[IntVar]) -> None:
+    def all_different_permutation(self, variables: Iterable[IntVar]) -> None:
         """All-different where #variables == #values: adds the exactly-one
         constraint in the other direction too, a redundant constraint that
         cuts search dramatically on Latin-square-shaped problems."""
-        self.all_different(variables)
-        values = sorted({v for x in variables for v in x.domain})
-        if len(values) == len(variables):
+        xs = list(variables)
+        self.all_different(xs)
+        values = sorted({v for x in xs for v in x.domain})
+        if len(values) == len(xs):
             for val in values:
-                self.enc.at_least_one([x.is_(val) for x in variables if val in x.domain])
+                self.enc.at_least_one(
+                    [x._value_lit(val) for x in xs if val in x.domain])
 
     def at_most_one(self, items, method: str = "auto") -> None:
         self.enc.at_most_one([_lit_of(i) for i in items],
@@ -392,11 +475,11 @@ class Model:
             return False
         return proof is None or proof is built_with
 
-    def solve(self, proof=None, assumptions: Sequence[int] = ()) -> Solution | None:
+    def solve(self, proof=None, assumptions: Sequence[int | BoolVar] = ()) -> Solution | None:
         # A rebuild drops the learnt clauses, which is the cost of not having
         # to prove that every path adding a clause also reached this solver.
         s = self.solver if self._is_current(proof) else self.build_solver(proof)
-        return Solution(s.model) if s.solve(assumptions) else None
+        return Solution(s.model) if s.solve([_lit_of(a) for a in assumptions]) else None
 
     def solutions(self, project: Sequence[IntVar | BoolVar] | None = None, limit: int = 0):
         """Iterate over distinct solutions, optionally projected onto variables.

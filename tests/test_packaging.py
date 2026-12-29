@@ -195,6 +195,25 @@ class TestPublicAPISurface(unittest.TestCase):
         self.assertEqual(out.stdout.strip(), "False",
                          "importing cdclkit pulled in pyeq, and with it inspect")
 
+    def test_every_annotation_can_be_evaluated(self):
+        """Documentation tools and run-time type checkers do, and to them a name
+        imported for the static checker alone is a `NameError`."""
+        import typing
+
+        import cdclkit
+        import cdclkit.encodings
+        import cdclkit.model
+
+        for module in (cdclkit, cdclkit.encodings, cdclkit.model):
+            for name in module.__all__:
+                thing = getattr(module, name)
+                members = vars(thing).values() if isinstance(thing, type) else (thing,)
+                for f in members:
+                    f = getattr(f, "fget", None) or getattr(f, "__func__", f)
+                    if callable(f) and hasattr(f, "__globals__"):
+                        with self.subTest(f.__qualname__):
+                            typing.get_type_hints(f)
+
     def test_unknown_attributes_still_raise(self):
         """A lazy __getattr__ must not turn typos into silent successes."""
         import cdclkit

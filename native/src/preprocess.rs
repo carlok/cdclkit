@@ -231,8 +231,15 @@ impl Preprocessor {
             self.value[v] = want;
             self.stats.units += 1;
 
+            // A frozen variable keeps one of these, the unit itself, or a clause
+            // added later could give it the other value.
+            let mut keep = self.frozen[v];
             for id in self.occ[l as usize].clone() {
-                self.remove(id, true);
+                if keep && self.clauses[id as usize].as_ref().is_some_and(|c| c.len() == 1) {
+                    keep = false;
+                } else {
+                    self.remove(id, true);
+                }
             }
             for id in self.occ[neg(l) as usize].clone() {
                 let c = match &self.clauses[id as usize] {
@@ -572,6 +579,20 @@ mod tests {
         assert_eq!(p.value[0], 1);
         assert_eq!(p.value[1], 1);
         assert_eq!(p.value[2], 1);
+    }
+
+    #[test]
+    fn a_frozen_variable_keeps_its_unit() {
+        let mut p = Preprocessor::new(3);
+        p.add_clause(&[0]);
+        p.add_clause(&[0]);
+        p.add_clause(&[1, 2]); // ~x0 v x1
+        p.add_clause(&[3, 4]); // ~x1 v x2
+        p.freeze(0);
+        p.freeze(1);
+        assert!(p.run(3));
+        assert_eq!(p.reduced(), vec![vec![0], vec![2]]);
+        assert_eq!(p.value, vec![1, 1, 1]);
     }
 
     #[test]

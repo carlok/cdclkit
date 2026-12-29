@@ -51,18 +51,23 @@ sol = m.solve()                  # Solution or None
 sol.value(x)
 ```
 
-Python evaluates `and`, `or` and `not` before the model sees them, so they raise
-on a model variable. `a == b` is a constraint, the same as on an `IntVar`.
+Combine constraints with `&`, `|`, `^`, `~`, `>>` (implies) and `==`, each
+comparison in its own parentheses. Python evaluates `and`, `or`, `not` and
+`x == y == z` before the model sees them, so they raise on a constraint.
 
 ```python
 m.add(a & b); m.add(a | b); m.add(~a)   # correct
+m.add((x == 3) | (y != 2))              # correct
+m.add(x.ge(2) >> y.le(3))               # correct: bounds are constraints too
 m.add(a == b)                           # correct: a constraint, not a test
 m.add(a and b)                          # TypeError: it would mean add(b)
+m.add(x == y == z)                      # TypeError: write (x == y) & (y == z)
 ```
 
 Drop to `Encoder` when you need a constraint it does not offer
 (`exactly_one`, `at_most_k`, `assert_pb_leq`, Tseitin gates), and to raw
-clauses almost never.
+clauses almost never. `Encoder(m.cnf)` and `optimise` take `x == 3` as it is. A
+clause added straight to a `CNF` or a `Solver` needs its literal, `(x == 3).lit`.
 
 ## `pyeq.proved` is three-valued
 

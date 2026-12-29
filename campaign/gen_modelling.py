@@ -315,7 +315,8 @@ def make_expr(rng: random.Random, spec: Spec, depth: int, traps: bool):
         return (lambda h: h.bools[i] & c), (lambda a: a[i] and c)
 
     if spec.nbools and rng.random() < 0.5:
-        # the operator surface: the left operand must be a BoolVar
+        # The operator surface, with only a BoolVar on the left. That is how the campaign
+        # missed `(x == 3) & (y == 4)`: tests/test_model_operators.py has the rest.
         i = rng.randrange(spec.nbools)
         negated = rng.random() < 0.3
         base = (lambda h: ~h.bools[i]) if negated else (lambda h: h.bools[i])
@@ -748,7 +749,7 @@ def check_model(spec: Spec, rng: random.Random, t: Tally, impl=Model, use_native
             if res[0] != want:
                 t.bad("optimum_value", f"optimise={res[0]} want={want} "
                                        f"minimise={minimise} assumption={assumption_based}: {d}", feats)
-            achieved = sum(res[1][l >> 1] != bool(l & 1) for l in lits)
+            achieved = sum(res[1][l >> 1] != bool(l & 1) for l in map(_raw, lits))
             if achieved != res[0]:
                 t.bad("optimum_model", f"claims {res[0]}, its model scores {achieved}: {d}", feats)
             if not bits_satisfy(m.cnf, res[1]):

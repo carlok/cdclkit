@@ -142,6 +142,7 @@ class Preprocessor:
         subsumption_limit: int = 2_000_000,
     ) -> None:
         self.orig_nvars = formula.nvars
+        self._names = dict(getattr(formula, "_names", {}))  # and who took what, see encodings.py
         self.proof = proof
         self.max_resolvent_len = max_resolvent_len
         self.elim_growth = elim_growth
@@ -168,7 +169,10 @@ class Preprocessor:
 
     def freeze(self, variables: Iterable[int]) -> None:
         """Protect variables from elimination (needed for incremental use or
-        when the caller wants to read their value out of the model)."""
+        when the caller wants to read their value out of the model).
+
+        Clauses over them can be added to the reduced formula, and mean what they
+        would have meant in the original one."""
         self.frozen.update(variables)
 
     # -- low-level clause ops ----------------------------------------------
@@ -238,9 +242,14 @@ class Preprocessor:
                 continue
             self.value[v] = positive
             self.stats.units += 1
-            # clauses containing l are satisfied
+            # clauses containing l are satisfied. A frozen variable keeps one, the
+            # unit itself, or a clause added later could give it the other value.
+            keep = v in self.frozen
             for i in list(self.occ[l]):
-                self._remove_clause(i)
+                if keep and len(self.cls[i]) == 1:
+                    keep = False
+                else:
+                    self._remove_clause(i)
             # ~l is removed from the clauses that contain it
             for i in list(self.occ[l ^ 1]):
                 c = self.cls[i]
@@ -443,6 +452,7 @@ class Preprocessor:
 
     def to_cnf(self) -> CNF:
         out = CNF(self.orig_nvars)
+        out._names.update(self._names)
         if self.unsat:
             out.add([])
             return out

@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install dratify
-      - run: python tests/coverage_report.py --min 75
+      - run: python tests/coverage_report.py --min 85
 
   lint:
     runs-on: ubuntu-latest

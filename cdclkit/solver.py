@@ -70,11 +70,20 @@ outweighed, it was wrong on its own terms.
 from __future__ import annotations
 
 import time
-from typing import Iterable, Sequence
+from typing import Iterable, Protocol, Sequence
 
 from dratify.cnf import CNF, Clause
 from .heap import ActivityHeap
 from dratify.lits import F, T, U, from_dimacs, to_dimacs
+
+
+class _HasLit(Protocol):
+    lit: int
+
+
+#: What an assumption or a constraint can be over: a literal, or a `BoolVar` of
+#: :mod:`cdclkit.model`, which has one. What comes back is always an int.
+Lit = int | _HasLit
 
 #: probSAT break-count weights, ``(0.9 + brk) ** -2.06``, as literals.
 #:
@@ -117,6 +126,10 @@ WALK_WEIGHTS = (
     0.0007983460721352612,
     0.0007491632244617672,
 )
+
+#: Among the records of who took what (`_taken_in` in encodings.py), the entry that has
+#: the key of the last one.  No variable gets that far.
+LAST_TAKEN = -1 << 62
 
 __all__ = ["Solver", "Config", "Stats", "SAT", "UNSAT", "UNKNOWN"]
 
@@ -477,6 +490,13 @@ class Solver:
         self._simp_props = 0
         self._var_decay = self.cfg.var_decay
 
+        #: the variables that encoders took, here or in a formula loaded here: see
+        #: `_taken_in` in cdclkit/encodings.py
+        self._taken: dict[int, set[int]] = {}
+        #: the variables of the clauses up to that one, as far as `_merge_taken` asked
+        self._named: set[int] = set()
+        self._named_to: Clause | None = None
+
         for _ in range(nvars):
             self.new_var()
 
@@ -533,9 +553,14 @@ class Solver:
                 "Build a new one.")
 
     def value(self, lit: int) -> int:
+        if lit < 0:
+            raise ValueError(f"internal literals are non-negative; got {lit} "
+                             "(use from_dimacs for signed input)")
         return self.val[lit]
 
     def var_value(self, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"variables are non-negative; got {v}")
         return self.val[v << 1]
 
     @property
@@ -566,9 +591,11 @@ class Solver:
 
         seen: set[int] = set()
         out: list[int] = []
-        original = []
         for l in lits:
-            original.append(l)
+            if l < 0:  # `val[l]` would count from the end and find another variable
+                raise ValueError(
+                    f"internal literals are non-negative; got {l} "
+                    "(use add_clause_dimacs for signed input)")
             if l >= len(self.val):
                 self.ensure_vars((l >> 1) + 1)
             if l in seen:
@@ -619,12 +646,64 @@ class Solver:
         return self.add_clause(from_dimacs(d) for d in dimacs)
 
     def add_cnf(self, f: CNF) -> bool:
-        """Load an entire :class:`~cdclkit.cnf.CNF`."""
+        """Load an entire :class:`~cdclkit.cnf.CNF`.
+
+        A variable that an :class:`Encoder` took for itself in ``f`` stays taken here.
+        ``ValueError`` if this solver uses that number for something else already, or
+        the other way round: two formulas that were numbered apart would mix. A number
+        that no clause here is about yet is free for the formula to have taken.
+        """
+        if self.ok:  # a refuted solver reads no clause, so it has nothing to mix up
+            self._merge_taken(f)
         self.ensure_vars(f.nvars)
         for c in f.clauses:
             if not self.add_clause(c):
                 return False
         return True
+
+    def _merge_taken(self, f: CNF) -> None:
+        """Take over the record of who took what in ``f`` (`_taken_in` in encodings.py).
+
+        If a constraint on one side took a number for its own use, the other side cannot
+        have meant that variable: not in a clause, and not as one that it took itself.
+
+        Many small formulas have to be linear work, and so does one that is a buffer:
+        filled, loaded and emptied again. So this reads each record of a formula once,
+        and each clause of this solver, if a formula took a number that is in use here.
+        The names of a formula are between its records, and it can have a lot of them.
+        Only after it was cut back by hand, the records past its end are read every time.
+        """
+        ours, names = self._taken, getattr(f, "_names", {})
+        theirs, last = {}, names.get(LAST_TAKEN)
+        if names.get(last) is not ours.get(last):
+            for k, t in reversed(names.items()):
+                if k < 0 and ~k < f.nvars:
+                    if ours.get(k) is t:
+                        break  # an earlier load took this one over, and all those before it
+                    theirs[k] = t
+        clash = {~k for k in theirs if k in ours}
+        if ours:
+            named = {l >> 1 for c in f.clauses for l in c}
+            clash.update(v for v in named if ~v in ours and v not in ours[~v]
+                         and names.get(~v) is not ours[~v])
+        there = {~k for k, t in theirs.items() if ~k < self.nvars and ~k not in t}
+        if there:
+            for c in reversed(self.clauses):
+                if c is self._named_to:
+                    break
+                self._named.update(l >> 1 for l in c.lits)
+            self._named_to = self.clauses[-1] if self.clauses else None
+            clash.update(v for v in there if v in self._named
+                         or self.val[v << 1] != U and self.level[v] == 0)
+        if clash:
+            v = min(clash)
+            raise ValueError(
+                f"variable {v} (DIMACS {v + 1}) is not the same one in this formula and in this "
+                f"solver: a constraint took it for its own use in one of them. Start a formula "
+                f"for a solver that has variables from CNF(solver.nvars). Once it is loaded, "
+                f"add constraints to the solver, not to the formula. A clause that is about "
+                f"this one on purpose goes to the solver too, with add_clause().")
+        ours.update(theirs)
 
     # ----------------------------------------------------------- attach/detach
 
@@ -1383,11 +1462,11 @@ class Solver:
 
     def solve(
         self,
-        assumptions: Sequence[int] = (),
+        assumptions: Sequence[Lit] = (),
         max_conflicts: int | None = None,
         deadline: float | None = None,
     ) -> bool | None:
-        """Solve under ``assumptions``.
+        """Solve under ``assumptions``, each a literal or a ``BoolVar`` of a model.
 
         Returns True (satisfiable, :attr:`model` set), False (unsatisfiable,
         :attr:`conflict` set when assumptions were used) or None when a
@@ -1397,12 +1476,23 @@ class Solver:
         level, and a level with no variable of its own overran `_lbd_stamp`.
         """
         self._check_whole()
+        assumptions = list(dict.fromkeys(getattr(a, "lit", a) for a in assumptions))
+        for l in assumptions:
+            if l < 0:
+                raise ValueError(
+                    f"internal literals are non-negative; got {l} "
+                    "(use solve_dimacs_assumptions for signed input)")
+            if l >> 1 >= self.nvars and self.ok:
+                raise ValueError(
+                    f"assumption {l} is over variable {l >> 1}, and this solver has "
+                    f"{self.nvars} variables, numbered from 0: create it first, with "
+                    f"new_var or ensure_vars")
         t0 = time.perf_counter()
         self._busy = True
         try:
             self.model = []
             self.conflict = []
-            self.assumptions = list(dict.fromkeys(assumptions))
+            self.assumptions = assumptions
             if not self.ok:
                 status = UNSAT
             else:
