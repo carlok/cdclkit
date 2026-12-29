@@ -10,10 +10,10 @@ that covers and what it does not.
 ## [0.2.2] — 2026-12-28
 
 Combining comparisons of an `IntVar` no longer gives wrong answers, and neither
-does a constraint over a variable that an earlier one took for itself. Three
-command-line flags that were accepted and then ignored now take effect, and the
-release workflow can no longer publish half a release. The `[native]` extra pins
-`cdclkit-native` 0.2.2.
+does a constraint over a variable that an earlier one took for itself, or a clause
+added to a formula reduced under `Preprocessor.freeze`. Three command-line flags that
+were accepted and then ignored now take effect, and the release workflow can no longer
+publish half a release. The `[native]` extra pins `cdclkit-native` 0.2.2.
 
 ### Fixed
 
@@ -65,6 +65,11 @@ release workflow can no longer publish half a release. The `[native]` extra pins
     Load it first, and once.
   - A subclass whose `add` keeps the clauses for later, or writes them through another
     `Encoder`. Write them to `self.sink.add`.
+- **A formula reduced under `Preprocessor.freeze` forgot what it was told**, in every
+  release so far and in both engines. A frozen variable is there for clauses that come
+  later. When a unit clause fixed one, that clause went away with the rest: `(x1)` was
+  reduced to nothing, and adding `(~x1)` to that was satisfiable. It now stays. No
+  command and no other function here freezes anything.
 - **A gate ignored `out` when its inputs alone decide it**, in every release so far.
   `and_gate([a, ~a], out=x)` returned the constant false and left `x` free, and so did
   a gate over no inputs, and `ite(c, t, t, out=x)`. Now `x` has the gate's value.

@@ -20,17 +20,18 @@ default 300 instances for that: a 40-instance run missed it.
 | Corner | Instances | Checks | Seed | Open mismatches at the end |
 |---|---:|---:|---|---|
 | Encodings | 15,134 | 3,876,255 | 20261108 | none |
-| Preprocessing | 600 | 225,475 | 20261108 | preprocess-3 ×103 |
+| Preprocessing | 600 | 225,351 | 20261108 | preprocess-3 ×101 |
 | MUS | 1,003 | 215,989 | 20261108 | none |
 | Modelling | 6,000 | 97,059 | 20261108 | none |
 | Engines | 300 | 236,463 | 20261108 | engines-1 ×237, engines-2 ×767, engines-3 ×748 |
-| **Total** | **23,037** | **4,651,241** | | |
+| **Total** | **23,037** | **4,651,117** | | |
 
 The encodings grid visited 1,551 of 1,551 cells, with 7 sign and order patterns each. Every accepted
 cell has exactly the combinatorial solution set, projected on the original variables. `optimise`
-always matched brute force. The preprocess-3 count moved by one between runs (`parity-adaptive` 20
-or 21), which was not investigated: winner-dependent counts are expected in the race, and no verdict
-differs.
+always matched brute force. The preprocess-3 count moved by one between runs of the campaign
+(`parity-adaptive` 20 or 21), which was not investigated: winner-dependent counts are expected in the
+race, and no verdict differs. The preprocessing row is from a later run, for 0.2.2 (see "Fixed after
+the campaign").
 
 Full suite at the end: `make test` 446 tests, OK, 1 skipped; native tests 46 run with none skipped;
 campaign tests 47; `cargo test` 26; clippy clean. Without the native engine, and against the released
@@ -104,8 +105,10 @@ Fixed after the campaign, in 0.2.2: `-j` dropped the search flags, and `--adapti
 `--prep-rounds`. The encodings-4 fix covered a constraint's own inputs, not a later constraint's, which
 now raises `ValueError`. Combining comparisons of an `IntVar`, as in `(x == 3) & (y == 4)`, gave wrong
 answers. This campaign missed it, because its generator put only a `BoolVar` on the left of an operator.
-`tests/test_model_operators.py` combines every kind of constraint. Details and the status logic:
-`campaign/findings/STATUS.md`, `campaign/status.py`.
+`tests/test_model_operators.py` combines every kind of constraint. A formula reduced under
+`Preprocessor.freeze` had lost the value that a unit clause gave a frozen variable. The campaign missed
+that too: its judge set such variables aside before it compared, and no longer does. Details and the
+status logic: `campaign/findings/STATUS.md`, `campaign/status.py`.
 
 **The proofs, under dratify's reading of deletion.** On 2,500 random formulas of up to 9 variables,
 2,115 of them unsatisfiable, on four routes: all 2,115 refutations on each route pass dratify's

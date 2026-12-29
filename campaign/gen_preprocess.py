@@ -448,18 +448,14 @@ def judge_preprocessed(rep, rng, n, cs, red, fsat, unsat_flag, reconstruct, cfg,
             if frozen:
                 rep.bump("frozen_model_checks")
 
-    # a frozen variable's projection survives
+    # a frozen variable's projection survives, with no look at what `reconstruct` knows
     if frozen:
-        implied_lits = {l for v in frozen for l in (v + 1, -(v + 1)) if oracle.implies(cs, [l])}
-        free = [v for v in frozen if v + 1 not in implied_lits and -(v + 1) not in implied_lits]
         for bits in range(1 << len(frozen)):
             a = [(v + 1) if bits >> i & 1 else -(v + 1) for i, v in enumerate(frozen)]
             rep.judge()
             rep.bump("frozen_projection_checks")
             want = oracle_sat(cs + [[l] for l in a])
-            consistent = all(-l not in implied_lits for l in a)
-            kept = [l for l in a if abs(l) - 1 in free]
-            got = consistent and oracle_sat(red + [[l] for l in kept])
+            got = oracle_sat(red + [[l] for l in a])
             if want != got:
                 rep.flag("frozen-projection-changed", n, cs, cfg, f"{a}: F={want} reduced={got}")
                 return
